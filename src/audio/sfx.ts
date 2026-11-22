@@ -1,0 +1,298 @@
+import { getPlatformBridge } from '../platform/bridge.ts';
+
+const MUTE_KEY = 'rigged_sfx_muted_v1';
+
+/**
+ * Procedural zero-asset Web Audio API synthesizer.
+ * Lazily creates and unlocks AudioContext on the first user gesture
+ * for reliable playback on iOS Safari and WKWebView.
+ */
+export class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private noiseBuffer: AudioBuffer | null = null;
+  private _muted = false;
+
+  constructor() {
+    this._muted = getPlatformBridge().getStorage(MUTE_KEY) === '1';
+  }
+
+  get muted(): boolean {
+    return this._muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this._muted = muted;
+    getPlatformBridge().setStorage(MUTE_KEY, muted ? '1' : '0');
+  }
+
+  toggleMute(): boolean {
+    this.setMuted(!this._muted);
+    if (!this._muted) {
+      this.unlock();
+      this.playClick();
+    }
+    return this._muted;
+  }
+
+  /**
+   * Must be invoked inside a pointerdown / touchstart / keydown gesture.
+   */
+  unlock(): void {
+    if (typeof window === 'undefined') return;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    if (!this.ctx) {
+      this.ctx = new AudioCtx();
+      this.createNoiseBuffer();
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    // Silent 1-sample ping helps unlock stubborn iOS WKWebView audio sessions.
+    try {
+      const buf = this.ctx.createBuffer(1, 1, 22050);
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore
+    }
+  }
+
+  private ensureReady(): AudioContext | null {
+    if (this._muted) return null;
+    if (!this.ctx) return null;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    return this.ctx;
+  }
+
+  private createNoiseBuffer(): void {
+    if (!this.ctx) return;
+    const sampleRate = this.ctx.sampleRate;
+    const length = Math.floor(sampleRate * 0.4);
+    const buffer = this.ctx.createBuffer(1, length, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this.noiseBuffer = buffer;
+  }
+
+  private playTone(
+    type: OscillatorType,
+    startFreq: number,
+    endFreq: number,
+    duration: number,
+    volume: number,
+    delay = 0,
+  ): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime + delay;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(Math.max(20, startFreq), now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.015);
+  }
+
+  private playNoise(duration: number, filterFreq: number, volume: number, delay = 0): void {
+    const ctx = this.ensureReady();
+    if (!ctx || !this.noiseBuffer) return;
+    const now = ctx.currentTime + delay;
+    const src = ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(filterFreq, now);
+    filter.Q.setValueAtTime(1.2, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    src.start(now);
+    src.stop(now + duration + 0.015);
+  }
+
+  playJump(gravityFlipped = false): void {
+    if (gravityFlipped) {
+      this.playTone('triangle', 460, 240, 0.11, 0.14);
+    } else {
+      this.playTone('triangle', 220, 520, 0.11, 0.14);
+    }
+  }
+
+  playLand(): void {
+    this.playTone('sine', 120, 58, 0.055, 0.08);
+    this.playNoise(0.04, 420, 0.04);
+  }
+
+  playDeath(cause?: string): void {
+    if (cause === 'anvil') {
+      this.playAnvilBonk();
+      this.playTone('sawtooth', 180, 55, 0.22, 0.14, 0.03);
+      return;
+    }
+    // Comedic pop + splat
+    this.playTone('square', 360, 95, 0.14, 0.15);
+    this.playTone('sine', 520, 140, 0.09, 0.12, 0.02);
+    this.playNoise(0.14, 900, 0.16, 0.01);
+  }
+
+  playGhostShake(): void {
+    this.playTone('square', 160, 130, 0.04, 0.07);
+    this.playTone('square', 190, 145, 0.04, 0.06, 0.045);
+  }
+
+  playGhostVanish(): void {
+    this.playTone('sine', 340, 110, 0.12, 0.12);
+    this.playNoise(0.09, 1200, 0.09);
+  }
+
+  playDoorScurry(): void {
+    // Cheeky cartoon tip-toe scurry arpeggio
+    const notes = [523, 659, 784, 659, 880, 1046];
+    notes.forEach((freq, idx) => {
+      this.playTone('triangle', freq, freq * 1.06, 0.055, 0.12, idx * 0.042);
+    });
+  }
+
+  playAnvilDrop(): void {
+    this.playTone('sine', 640, 210, 0.14, 0.09);
+  }
+
+  playAnvilBonk(): void {
+    // Heavy metallic anvil clang + bass shockwave
+    this.playTone('sine', 135, 38, 0.24, 0.28);
+    this.playTone('square', 420, 390, 0.09, 0.11);
+    this.playTone('triangle', 860, 790, 0.11, 0.08);
+    this.playNoise(0.16, 650, 0.2);
+  }
+
+  playSpikeGlint(): void {
+    this.playTone('sine', 1320, 1980, 0.065, 0.09);
+  }
+
+  playSpikePop(): void {
+    this.playTone('sawtooth', 260, 880, 0.07, 0.12);
+    this.playNoise(0.06, 2600, 0.12);
+  }
+
+  playGravityFlip(toInverted: boolean): void {
+    if (toInverted) {
+      this.playTone('sine', 240, 760, 0.18, 0.14);
+      this.playTone('triangle', 360, 980, 0.15, 0.08, 0.02);
+    } else {
+      this.playTone('sine', 760, 240, 0.18, 0.14);
+      this.playTone('triangle', 980, 360, 0.15, 0.08, 0.02);
+    }
+  }
+
+  playSpringBoing(): void {
+    const ctx = this.ensureReady();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const lfo = ctx.createOscillator();
+    const lfoGain = ctx.createGain();
+    const gain = ctx.createGain();
+
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(520, now + 0.12);
+    osc.frequency.exponentialRampToValueAtTime(260, now + 0.34);
+
+    lfo.type = 'sine';
+    lfo.frequency.setValueAtTime(28, now);
+    lfoGain.gain.setValueAtTime(55, now);
+    lfo.connect(lfoGain);
+    lfoGain.connect(osc.frequency);
+
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    lfo.start(now);
+    osc.stop(now + 0.38);
+    lfo.stop(now + 0.38);
+  }
+
+  playWin(): void {
+    // Cheeky arcade victory fanfare
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((n, i) => {
+      this.playTone('triangle', n, n * 1.01, i === 3 ? 0.28 : 0.095, 0.15, i * 0.075);
+      this.playTone('square', n * 0.5, n * 0.5, i === 3 ? 0.24 : 0.08, 0.05, i * 0.075);
+    });
+  }
+
+  playCheckpoint(): void {
+    // Crisp uplifting emerald 2-note flag chime
+    this.playTone('triangle', 587.33, 592, 0.1, 0.14, 0);
+    this.playTone('triangle', 880, 888, 0.22, 0.16, 0.08);
+    this.playTone('sine', 1174.66, 1180, 0.16, 0.08, 0.12);
+  }
+
+  playPopWall(): void {
+    // Snappy smug Kaizo block pop
+    this.playTone('square', 280, 620, 0.065, 0.14);
+    this.playTone('triangle', 420, 210, 0.08, 0.11, 0.03);
+  }
+
+  playFakeExitTease(): void {
+    // Starts like the real victory fanfare before cutting out!
+    this.playTone('triangle', 523.25, 526, 0.08, 0.14, 0);
+    this.playTone('triangle', 659.25, 663, 0.08, 0.14, 0.065);
+  }
+
+  playRecordScratch(): void {
+    // Hilarious cartoon vinyl record-scratch betrayal
+    this.playTone('sawtooth', 980, 140, 0.16, 0.18, 0);
+    this.playTone('sawtooth', 220, 740, 0.09, 0.13, 0.07);
+    this.playTone('square', 180, 75, 0.18, 0.14, 0.13);
+    this.playNoise(0.16, 1800, 0.18, 0);
+  }
+
+  playDartFire(): void {
+    this.playTone('sawtooth', 720, 240, 0.09, 0.12);
+    this.playNoise(0.08, 3000, 0.13);
+  }
+
+  playControlFlip(): void {
+    this.playTone('sine', 420, 280, 0.08, 0.13, 0);
+    this.playTone('sine', 280, 560, 0.11, 0.13, 0.07);
+  }
+
+  playStoneSlide(): void {
+    this.playTone('sine', 110, 62, 0.24, 0.16);
+    this.playNoise(0.22, 340, 0.16);
+  }
+
+  playClick(): void {
+    this.playTone('triangle', 640, 420, 0.032, 0.07);
+  }
+}
+
+export const soundEngine = new SoundEngine();

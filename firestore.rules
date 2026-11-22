@@ -1,0 +1,68 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Dynamic official game config (packsVersion, builderStarters) — public read, admin write
+    match /appConfig/{docId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Official level packs (Bootcamp, future Featured packs) — public read, admin write
+    match /levelPacks/{packSlug} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // User profile & private per-room progress
+    match /users/{uid} {
+      allow read, write: if isOwner(uid);
+
+      match /progress/{roomId} {
+        allow read, write: if isOwner(uid);
+      }
+    }
+
+    // Creator-published rooms keyed by 6-char #CODE
+    match /rooms/{code} {
+      allow read: if resource.data.status == 'active' || isOwner(resource.data.authorUid);
+
+      allow create: if isSignedIn()
+        && request.resource.data.code == code
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.verified == true
+        && request.resource.data.status == 'active'
+        && request.resource.data.name is string
+        && request.resource.data.name.size() >= 1
+        && request.resource.data.name.size() <= 24
+        && request.resource.data.payloadV2 is string
+        && request.resource.data.payloadV2.size() <= 256;
+
+      allow update, delete: if isOwner(resource.data.authorUid);
+
+      // Human Fail-Reel runs (compact RLE-encoded 3-bit input streams)
+      match /runs/{runId} {
+        allow read: if true;
+
+        allow create: if isSignedIn()
+          && request.resource.data.playerUid == request.auth.uid
+          && request.resource.data.outcome in ['dead', 'won']
+          && request.resource.data.inputsRle is string
+          && request.resource.data.inputsRle.size() <= 4096
+          && request.resource.data.ticks is int
+          && request.resource.data.ticks >= 0
+          && request.resource.data.ticks <= 3600;
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

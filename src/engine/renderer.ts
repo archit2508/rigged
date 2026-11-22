@@ -1,0 +1,2708 @@
+import {
+  GRID_COLS,
+  GRID_ROWS,
+  TILE_SIZE,
+  Tile,
+  WORLD_HEIGHT,
+  WORLD_WIDTH,
+  type DeathSplat,
+  type SimEvent,
+  type TileType,
+} from './types.ts';
+import {
+  GHOST_SHAKE_DURATION_TICKS,
+  Simulation,
+  getDelayedSpikeDir,
+  getStaticSpikeDir,
+  isDoorCeilingMounted,
+  tileIndex,
+  type CeilingSlamState,
+  type CheckpointState,
+  type DartProjectile,
+  type DelayedSpikeState,
+  type FakeExitState,
+  type GhostFloorState,
+  type GravityFlipState,
+  type MovingChunkState,
+  type PlayerState,
+  type PopWallState,
+  type ReverseZoneState,
+  type RunningDoorState,
+  type SideSpikeState,
+  type TrollSpringState,
+} from './simulation.ts';
+
+interface Particle {
+  x: number;
+  y: number;
+  prevX: number;
+  prevY: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  gib?: boolean;
+}
+
+interface FloatingPop {
+  x: number;
+  y: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface BrickEdges {
+  topExposed: boolean;
+  bottomExposed: boolean;
+  leftExposed: boolean;
+  rightExposed: boolean;
+}
+
+export interface GhostRenderFrame {
+  player: PlayerState;
+  color: string;
+  label?: string;
+  labelOffsetY?: number;
+  alpha: number;
+  showDeadMarker?: boolean;
+}
+
+export interface OnboardingCueOptions {
+  isTouch: boolean;
+  touchMode: 'classic' | 'onethumb';
+}
+
+export interface RenderOptions {
+  mode: 'play' | 'editor' | 'failreel';
+  sim: Simulation;
+  ghosts: GhostRenderFrame[];
+  splats: DeathSplat[];
+  smearedAnvils?: ReadonlySet<string>;
+  xrayActive: boolean;
+  editorTiles?: TileType[];
+  editorHover?: { col: number; row: number } | null;
+  editorSelectedTile?: TileType;
+  hitStopActive?: boolean;
+  hitStopFrame?: number; // 1 = first frame of hit-stop, 2 = second frame, etc.
+  respawnFlash?: number; // 0..1
+  renderAlpha?: number; // 0..1 interpolation factor between previous and current 60Hz tick
+  failReelSims?: Simulation[];
+  failReelBanner?: string;
+  demoBanner?: string;
+  onboardingCue?: OnboardingCueOptions | null;
+  paused?: boolean;
+  frameTime: number;
+}
+
+const COLORS = {
+  bg: '#f3e9d7',
+  ink: '#1d1714',
+  wallBase: '#4a3b34',
+  wallTop: '#645047',
+  wallDark: '#362a25',
+  wallMortar: '#352a25',
+  playerBody: '#f95738',
+  exitFrame: '#14532d',
+  exitFill: '#16a34a',
+  exitGlow: '#4ade80',
+  exitKnob: '#fde047',
+  spikeMetal: '#cbd5e1',
+  spikeDark: '#64748b',
+  spikeTip: '#ef4444',
+  flagTeal: '#14b8a6',
+  flagGold: '#facc15',
+  bloodRed: '#dc2626',
+  bloodDark: '#991b1b',
+};
+
+const ALL_EXPOSED_EDGES: BrickEdges = {
+  topExposed: true,
+  bottomExposed: true,
+  leftExposed: true,
+  rightExposed: true,
+};
+
+export class GameRenderer {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private particles: Particle[] = [];
+  private pops: FloatingPop[] = [];
+  private shakeTrauma = 0;
+  private rngState = 1337;
+  private cachedGridKey = '';
+  private cachedConcealedCells = new Set<number>();
+  private cachedSeamlessGrid = new Set<number>();
+  private cameraX = 0;
+  private prevCameraX = 0;
+  private worldWidthHint = WORLD_WIDTH;
+  private scaleX = 1;
+  private scaleY = 1;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable');
+    this.ctx = ctx;
+    this.resize();
+  }
+
+  private rand(): number {
+    this.rngState = (Math.imul(this.rngState, 1664525) + 1013904223) >>> 0;
+    return this.rngState / 4294967296;
+  }
+
+  /**
+   * Matches backing store directly to the canvas's actual displayed CSS dimensions * DPR
+   * (capped at 2) so vector outlines and tiles rasterize at native screen pixels with zero blur.
+   */
+  resize(): void {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const rect = this.canvas.getBoundingClientRect();
+    const cssW = rect.width >= 32 ? rect.width : WORLD_WIDTH;
+    const cssH = rect.height >= 32 ? rect.height : WORLD_HEIGHT;
+    const targetW = Math.max(WORLD_WIDTH, Math.round(cssW * dpr));
+    const targetH = Math.max(WORLD_HEIGHT, Math.round(cssH * dpr));
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+    this.scaleX = targetW / WORLD_WIDTH;
+    this.scaleY = targetH / WORLD_HEIGHT;
+    this.ctx.setTransform(this.scaleX, 0, 0, this.scaleY, 0, 0);
+  }
+
+  clearEffects(): void {
+    this.particles = [];
+    this.pops = [];
+    this.shakeTrauma = 0;
+    this.cachedGridKey = '';
+  }
+
+  snapCamera(sim: Simulation): void {
+    this.worldWidthHint = sim.worldWidth;
+    if (sim.worldWidth <= WORLD_WIDTH) {
+      this.cameraX = 0;
+      this.prevCameraX = 0;
+      return;
+    }
+    const target = this.computeTargetCameraX(sim);
+    this.cameraX = target;
+    this.prevCameraX = target;
+  }
+
+  private computeTargetCameraX(sim: Simulation): number {
+    if (sim.worldWidth <= WORLD_WIDTH) return 0;
+    const p = sim.player;
+    const pcx = p.x + p.w * 0.5;
+    const lookAhead = p.facing * 42;
+    const desired = pcx + lookAhead - WORLD_WIDTH * 0.42;
+    return Math.max(0, Math.min(sim.worldWidth - WORLD_WIDTH, desired));
+  }
+
+  clearShake(): void {
+    this.shakeTrauma = 0;
+  }
+
+  addShake(amount: number): void {
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + amount);
+  }
+
+  addPop(x: number, y: number, text: string, color = '#1d1714'): void {
+    this.pops.push({
+      x: Math.max(44, Math.min(this.worldWidthHint - 44, x)),
+      y: Math.max(28, Math.min(WORLD_HEIGHT - 24, y)),
+      text,
+      color,
+      life: 0,
+      maxLife: 40,
+    });
+  }
+
+  spawnDeathGibs(x: number, y: number, color = COLORS.playerBody, cause?: string): void {
+    this.addShake(cause === 'anvil' ? 1.0 : 0.8);
+    for (let i = 0; i < 22; i++) {
+      const angle = this.rand() * Math.PI * 2;
+      const mag = (0.3 + this.rand() * 0.95) * 280;
+      this.particles.push({
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: Math.cos(angle) * mag,
+        vy: Math.sin(angle) * mag - 95,
+        size: 4 + this.rand() * 5.5,
+        color: i % 3 === 0 ? COLORS.bloodRed : color,
+        life: 0,
+        maxLife: 28 + this.rand() * 18,
+        gravity: 780,
+        gib: true,
+      });
+    }
+  }
+
+  ingestEvents(
+    events: SimEvent[],
+    burstColor = COLORS.playerBody,
+    silentPops = false,
+    deferDeathBurst = false,
+  ): void {
+    for (const ev of events) {
+      switch (ev.type) {
+        case 'jump':
+          this.spawnBurst(ev.x, ev.y, 5, '#d6c7b2', 80, 16, 220);
+          break;
+        case 'land':
+          this.spawnBurst(ev.x, ev.y, 4, '#c7b59e', 70, 14, 180);
+          break;
+        case 'death':
+          if (!deferDeathBurst) {
+            this.spawnDeathGibs(ev.x, ev.y, burstColor, ev.cause);
+          }
+          if (!silentPops) {
+            const label =
+              ev.cause === 'anvil'
+                ? 'BONK!'
+                : ev.cause === 'delayed_spike'
+                  ? 'GOTCHA!'
+                  : ev.cause === 'pit'
+                    ? 'WHOOPS!'
+                    : 'SPLAT!';
+            this.addPop(ev.x, ev.y - 20, label, '#dc2626');
+          }
+          break;
+        case 'ghost_vanish':
+          this.spawnBurst(
+            ev.col * TILE_SIZE + TILE_SIZE * 0.5,
+            ev.row * TILE_SIZE + TILE_SIZE * 0.5,
+            12,
+            COLORS.wallTop,
+            140,
+            24,
+            380,
+          );
+          break;
+        case 'door_scurry':
+          this.spawnBurst(ev.fromX, ev.fromY + 14, 8, '#fde047', 140, 22, 200);
+          if (!silentPops) this.addPop(ev.fromX, ev.fromY - 22, 'BYE!!', '#15803d');
+          break;
+        case 'anvil_bonk':
+          this.addShake(0.9);
+          this.spawnBurst(ev.x, ev.y - 4, 16, '#a89a8c', 220, 26, 280);
+          break;
+        case 'spike_pop':
+          this.spawnBurst(
+            ev.col * TILE_SIZE + TILE_SIZE * 0.5,
+            ev.row * TILE_SIZE,
+            8,
+            '#ef4444',
+            150,
+            18,
+            320,
+          );
+          break;
+        case 'gravity_flip':
+          this.spawnBurst(ev.x, ev.y, 12, '#38bdf8', 170, 22, ev.toInverted ? -240 : 240);
+          if (!silentPops) this.addPop(ev.x, ev.y - 18, 'FLIP!', '#0284c7');
+          break;
+        case 'spring_boing':
+          this.addShake(0.45);
+          this.spawnBurst(ev.x, ev.y, 12, '#facc15', 190, 22, 260);
+          if (!silentPops) this.addPop(ev.x, ev.y - 26, 'BOING!', '#d97706');
+          break;
+        case 'win':
+          this.spawnBurst(ev.x, ev.y, 22, '#22c55e', 240, 34, 240);
+          this.spawnBurst(ev.x, ev.y, 14, '#facc15', 210, 32, 200);
+          if (!silentPops) this.addPop(ev.x, ev.y - 26, 'CLEAR!', '#15803d');
+          break;
+        case 'checkpoint':
+          this.spawnBurst(ev.x, ev.y, 14, '#10b981', 180, 26, 200);
+          this.spawnBurst(ev.x, ev.y, 8, '#fde047', 150, 24, 180);
+          if (!silentPops) this.addPop(ev.x, ev.y - 24, 'CHECKPOINT!', '#047857');
+          break;
+        case 'pop_wall':
+          this.addShake(0.35);
+          this.spawnBurst(ev.x, ev.y, 10, '#facc15', 150, 20, 260);
+          if (!silentPops) this.addPop(ev.x, ev.y - 22, 'BONK!', '#b45309');
+          break;
+        case 'fake_exit_tease':
+          this.spawnBurst(ev.x, ev.y, 12, '#4ade80', 170, 16, 180);
+          break;
+        case 'fake_exit_betray':
+          this.addShake(0.75);
+          this.spawnBurst(ev.x, ev.y, 16, '#ef4444', 220, 26, 300);
+          if (!silentPops) this.addPop(ev.x, ev.y - 26, 'NOPE!!', '#dc2626');
+          break;
+        case 'dart_fire':
+          this.spawnBurst(ev.x, ev.y, 6, '#fb7185', 130, 14, 140);
+          break;
+        case 'controls_flip':
+          this.spawnBurst(ev.x, ev.y, 12, '#06b6d4', 165, 22, 160);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 22, ev.reversed ? 'SWAP ⇄' : 'NORMAL', '#0891b2');
+          }
+          break;
+        case 'director_shift':
+          this.addShake(0.28);
+          this.spawnBurst(ev.x, ev.y, 10, '#a89a8c', 130, 20, 240);
+          if (!silentPops && ev.label) {
+            this.addPop(ev.x, ev.y - 22, ev.label, '#b91c1c');
+          }
+          break;
+        case 'physics_mod':
+          this.spawnBurst(ev.x, ev.y, 12, '#a855f7', 175, 22, 160);
+          if (!silentPops && ev.label) {
+            this.addPop(ev.x, ev.y - 22, ev.label, '#7e22ce');
+          }
+          break;
+      }
+    }
+  }
+
+  private spawnBurst(
+    x: number,
+    y: number,
+    count: number,
+    color: string,
+    speed: number,
+    maxLife: number,
+    gravity: number,
+  ): void {
+    for (let i = 0; i < count; i++) {
+      const angle = this.rand() * Math.PI * 2;
+      const mag = (0.35 + this.rand() * 0.75) * speed;
+      this.particles.push({
+        x,
+        y,
+        prevX: x,
+        prevY: y,
+        vx: Math.cos(angle) * mag,
+        vy: Math.sin(angle) * mag - 45,
+        size: 3 + this.rand() * 5,
+        color,
+        life: 0,
+        maxLife: maxLife * (0.7 + this.rand() * 0.5),
+        gravity,
+      });
+    }
+  }
+
+  stepVisuals(sim?: Simulation): void {
+    this.shakeTrauma = Math.max(0, this.shakeTrauma - 0.07);
+    if (sim) {
+      this.worldWidthHint = sim.worldWidth;
+      this.prevCameraX = this.cameraX;
+      if (sim.worldWidth > WORLD_WIDTH) {
+        const target = this.computeTargetCameraX(sim);
+        this.cameraX += (target - this.cameraX) * 0.18;
+        if (Math.abs(target - this.cameraX) < 0.35) {
+          this.cameraX = target;
+        }
+      } else {
+        this.cameraX = 0;
+        this.prevCameraX = 0;
+      }
+    }
+    const dt = 1 / 60;
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const pt = this.particles[i];
+      pt.prevX = pt.x;
+      pt.prevY = pt.y;
+      pt.life++;
+      pt.vy += pt.gravity * dt;
+      const nextX = pt.x + pt.vx * dt;
+      const nextY = pt.y + pt.vy * dt;
+
+      if (pt.gib && sim) {
+        const col = Math.floor(nextX / TILE_SIZE);
+        const row = Math.floor(nextY / TILE_SIZE);
+        if (sim.isCellSolid(col, row)) {
+          pt.vy *= -0.42;
+          pt.vx *= 0.68;
+        } else {
+          pt.x = nextX;
+          pt.y = nextY;
+        }
+      } else {
+        pt.x = nextX;
+        pt.y = nextY;
+      }
+
+      if (pt.life >= pt.maxLife) {
+        this.particles.splice(i, 1);
+      }
+    }
+    for (let i = this.pops.length - 1; i >= 0; i--) {
+      const pop = this.pops[i];
+      pop.life++;
+      pop.y -= 0.85;
+      if (pop.life >= pop.maxLife) {
+        this.pops.splice(i, 1);
+      }
+    }
+  }
+
+  /**
+   * Computes grid cells directly underneath untriggered floor-embedded Ghost Floors
+   * so recessed spike pits (and previous pit splats!) stay 100% concealed until collapse.
+   */
+  private computeConcealedPitCells(
+    tiles: readonly TileType[],
+    ghostFloors: readonly GhostFloorState[],
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): Set<number> {
+    const concealed = new Set<number>();
+    const isFloorTile = (c: number, r: number): boolean => {
+      if (c < 0 || c >= cols || r < 0 || r >= rows) return true;
+      const t = tiles[tileIndex(c, r, cols)];
+      return (
+        t === Tile.SOLID ||
+        t === Tile.GHOST_FLOOR ||
+        t === Tile.DELAYED_SPIKE ||
+        t === Tile.SIDE_SPIKE
+      );
+    };
+
+    for (const gf of ghostFloors) {
+      if (gf.phase === 'gone') continue;
+      const embeddedInFloor =
+        isFloorTile(gf.col - 1, gf.row) || isFloorTile(gf.col + 1, gf.row);
+      if (!embeddedInFloor) continue;
+
+      for (let r = gf.row + 1; r < rows; r++) {
+        const idx = tileIndex(gf.col, r, cols);
+        const t = tiles[idx];
+        if (t === Tile.SOLID) break;
+        concealed.add(idx);
+      }
+    }
+    return concealed;
+  }
+
+  /**
+   * Unified masonry visibility map so SOLID walls, dormant Ceiling Slams, intact Ghost Floors,
+   * Delayed Spikes, Side Spikes, and concealed pit facades fuse with ZERO interior border seams!
+   */
+  private buildSeamlessBrickGrid(
+    tiles: readonly TileType[],
+    ghostFloors: readonly GhostFloorState[],
+    ceilingSlams: readonly CeilingSlamState[],
+    concealedCells: ReadonlySet<number>,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): Set<number> {
+    const grid = new Set<number>();
+    const ghostGone = new Set<number>();
+    for (const gf of ghostFloors) {
+      if (gf.phase === 'gone') ghostGone.add(tileIndex(gf.col, gf.row, cols));
+    }
+    const slamActive = new Set<number>();
+    for (const cs of ceilingSlams) {
+      if (cs.phase !== 'idle') slamActive.add(tileIndex(cs.col, cs.row, cols));
+    }
+
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const idx = tileIndex(col, row, cols);
+        if (concealedCells.has(idx)) {
+          grid.add(idx);
+          continue;
+        }
+        const t = tiles[idx];
+        if (t === Tile.SOLID || t === Tile.DELAYED_SPIKE || t === Tile.SIDE_SPIKE) {
+          grid.add(idx);
+        } else if (t === Tile.GHOST_FLOOR && !ghostGone.has(idx)) {
+          grid.add(idx);
+        } else if (t === Tile.CEILING_SLAM && !slamActive.has(idx)) {
+          grid.add(idx);
+        }
+      }
+    }
+    return grid;
+  }
+
+  private getEdges(
+    seamlessGrid: ReadonlySet<number>,
+    col: number,
+    row: number,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): BrickEdges {
+    const has = (c: number, r: number): boolean => {
+      if (c < 0 || c >= cols || r < 0 || r >= rows) return true;
+      return seamlessGrid.has(tileIndex(c, r, cols));
+    };
+    return {
+      topExposed: !has(col, row - 1),
+      bottomExposed: !has(col, row + 1),
+      leftExposed: !has(col - 1, row),
+      rightExposed: !has(col + 1, row),
+    };
+  }
+
+  render(opts: RenderOptions): void {
+    const ctx = this.ctx;
+    const renderAlpha = opts.renderAlpha ?? 1;
+    // Keep transform synced without forcing unnecessary canvas allocations
+    ctx.setTransform(this.scaleX, 0, 0, this.scaleY, 0, 0);
+
+    ctx.save();
+
+    if (this.shakeTrauma > 0.01 && opts.mode !== 'editor' && !opts.paused) {
+      const mag = this.shakeTrauma * this.shakeTrauma * 13;
+      const ox = (Math.sin(opts.frameTime * 0.11) + Math.cos(opts.frameTime * 0.19)) * 0.5 * mag;
+      const oy = (Math.cos(opts.frameTime * 0.14) - Math.sin(opts.frameTime * 0.08)) * 0.5 * mag;
+      ctx.translate(ox, oy);
+    }
+
+    // 1. Clean warm cream negative space
+    ctx.fillStyle = COLORS.bg;
+    ctx.fillRect(-16, -16, WORLD_WIDTH + 32, WORLD_HEIGHT + 32);
+
+    // Subtle tile grid lines ONLY in Build Mode!
+    if (opts.mode === 'editor') {
+      ctx.strokeStyle = 'rgba(65, 51, 41, 0.18)';
+      ctx.lineWidth = 1;
+      for (let c = 1; c < GRID_COLS; c++) {
+        const x = c * TILE_SIZE + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, WORLD_HEIGHT);
+        ctx.stroke();
+      }
+      for (let r = 1; r < GRID_ROWS; r++) {
+        const y = r * TILE_SIZE + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(WORLD_WIDTH, y);
+        ctx.stroke();
+      }
+
+      if (opts.editorTiles) {
+        this.renderEditorWorld(
+          ctx,
+          opts.editorTiles,
+          opts.editorHover ?? null,
+          opts.editorSelectedTile,
+          opts.frameTime,
+        );
+      }
+      if (opts.demoBanner) {
+        this.drawFailReelCaption(ctx, opts.demoBanner);
+      }
+      ctx.restore();
+      return;
+    }
+
+    // Subtle drifting ambient dust motes in Play / Fail-Reel mode (clean atmospheric depth)
+    this.drawAmbientDustMotes(ctx, opts.frameTime);
+
+    const activeSim = opts.sim;
+    const cols = activeSim.cols;
+    const rows = activeSim.rows;
+    const camX =
+      activeSim.worldWidth > WORLD_WIDTH
+        ? this.prevCameraX + (this.cameraX - this.prevCameraX) * (opts.paused ? 1 : renderAlpha)
+        : 0;
+    const minVisCol = Math.max(0, Math.floor(camX / TILE_SIZE) - 1);
+    const maxVisCol = Math.min(cols - 1, Math.ceil((camX + WORLD_WIDTH) / TILE_SIZE) + 1);
+
+    const ghostFloors =
+      opts.mode === 'failreel' && opts.failReelSims
+        ? this.mergeGhostFloors(opts.failReelSims)
+        : activeSim.ghostFloors;
+    const delayedSpikes =
+      opts.mode === 'failreel' && opts.failReelSims
+        ? this.mergeDelayedSpikes(opts.failReelSims)
+        : activeSim.delayedSpikes;
+    const ceilingSlams =
+      opts.mode === 'failreel' && opts.failReelSims
+        ? this.mergeCeilingSlams(opts.failReelSims)
+        : activeSim.ceilingSlams;
+    const runningDoors =
+      opts.mode === 'failreel' && opts.failReelSims
+        ? this.mergeRunningDoors(opts.failReelSims)
+        : activeSim.runningDoors;
+    const gravityFlips =
+      opts.mode === 'failreel' && opts.failReelSims
+        ? this.mergeGravityFlips(opts.failReelSims)
+        : activeSim.gravityFlips;
+    const trollSprings =
+      opts.mode === 'failreel' && opts.failReelSims
+        ? this.mergeTrollSprings(opts.failReelSims)
+        : activeSim.trollSprings;
+
+    // Cache concealedCells + seamlessGrid so zero Sets allocate per frame during steady play
+    let gridKey = `${activeSim.room.id}|${cols}x${rows}|${activeSim.tileMutationVersion}|${opts.xrayActive ? 1 : 0}|`;
+    for (let i = 0; i < ghostFloors.length; i++) {
+      gridKey += ghostFloors[i].phase === 'gone' ? '0' : '1';
+    }
+    gridKey += '|';
+    for (let i = 0; i < ceilingSlams.length; i++) {
+      gridKey += ceilingSlams[i].phase === 'idle' ? '1' : '0';
+    }
+    if (gridKey !== this.cachedGridKey) {
+      this.cachedGridKey = gridKey;
+      this.cachedConcealedCells = opts.xrayActive
+        ? new Set<number>()
+        : this.computeConcealedPitCells(activeSim.tiles, ghostFloors, cols, rows);
+      this.cachedSeamlessGrid = this.buildSeamlessBrickGrid(
+        activeSim.tiles,
+        ghostFloors,
+        ceilingSlams,
+        this.cachedConcealedCells,
+        cols,
+        rows,
+      );
+    }
+    const concealedCells = this.cachedConcealedCells;
+    const seamlessGrid = this.cachedSeamlessGrid;
+
+    // Begin world-space camera transform for wide scrolling levels
+    ctx.save();
+    if (camX !== 0) {
+      ctx.translate(-Math.round(camX), 0);
+    }
+
+    // 2. Soft inner drop-shadow cast from exposed brick edges onto cream air (viewport-culled)
+    this.drawBrickAmbientShadows(ctx, seamlessGrid, cols, rows, minVisCol, maxVisCol);
+
+    // 3. Render static tiles (viewport-culled; excludes concealed pit cells)
+    this.renderBaseTiles(
+      ctx,
+      activeSim.tiles,
+      opts.frameTime,
+      concealedCells,
+      seamlessGrid,
+      cols,
+      rows,
+      minVisCol,
+      maxVisCol,
+    );
+
+    // 4. Render Evil Director Moving/Morphing Chunks (widening pits, sliding walls, shrinking islands)
+    for (const ch of activeSim.movingChunks) {
+      this.drawMovingChunk(ctx, ch, opts.frameTime, renderAlpha);
+    }
+
+    // 5. Render pit-layer splats ONLY when NOT concealed by an intact Ghost Floor!
+    const exposedSplats: DeathSplat[] = [];
+    for (const splat of opts.splats) {
+      if (splat.cellIdx !== undefined && concealedCells.has(splat.cellIdx)) {
+        continue;
+      }
+      exposedSplats.push(splat);
+    }
+
+    // 6. Render seamless brick facades over concealed pit cells (hiding spikes & pit splats cleanly!)
+    for (const idx of concealedCells) {
+      const col = idx % cols;
+      if (col < minVisCol || col > maxVisCol) continue;
+      const row = Math.floor(idx / cols);
+      this.drawBrick(
+        ctx,
+        col * TILE_SIZE,
+        row * TILE_SIZE,
+        col,
+        row,
+        1,
+        this.getEdges(seamlessGrid, col, row, cols, rows),
+      );
+    }
+
+    // 7. Render dynamic Lie Triggers & Checkpoints (100% seamless & disguised until triggered!)
+    for (const gf of ghostFloors) {
+      if (gf.col < minVisCol || gf.col > maxVisCol) continue;
+      this.drawGhostFloor(ctx, gf, opts.frameTime, seamlessGrid, cols, rows);
+    }
+    for (const ds of delayedSpikes) {
+      if (ds.col < minVisCol || ds.col > maxVisCol) continue;
+      this.drawDelayedSpike(ctx, ds, seamlessGrid, cols, rows);
+    }
+    for (const ss of activeSim.sideSpikes) {
+      if (ss.col < minVisCol || ss.col > maxVisCol) continue;
+      this.drawSideSpike(ctx, ss, seamlessGrid, cols, rows);
+    }
+    for (const cs of ceilingSlams) {
+      if (cs.col < minVisCol || cs.col > maxVisCol) continue;
+      const anvilKey = `${cs.col},${cs.row}`;
+      const isSmeared = opts.smearedAnvils?.has(anvilKey) ?? false;
+      this.drawCeilingSlam(ctx, cs, isSmeared, seamlessGrid, renderAlpha, cols, rows);
+    }
+    for (const pw of activeSim.popWalls) {
+      if (pw.col < minVisCol || pw.col > maxVisCol) continue;
+      this.drawPopWall(ctx, pw);
+    }
+    for (const gf of gravityFlips) {
+      if (gf.col < minVisCol || gf.col > maxVisCol) continue;
+      this.drawGravityFlip(ctx, gf);
+    }
+    for (const rz of activeSim.reverseZones) {
+      if (rz.col < minVisCol || rz.col > maxVisCol) continue;
+      this.drawReverseZone(ctx, rz);
+    }
+    for (const cp of activeSim.checkpoints) {
+      if (cp.col < minVisCol || cp.col > maxVisCol) continue;
+      this.drawCheckpoint(ctx, cp, opts.frameTime);
+    }
+    for (const ts of trollSprings) {
+      if (ts.col < minVisCol || ts.col > maxVisCol) continue;
+      this.drawTrollSpring(ctx, ts, opts.frameTime);
+    }
+    for (const fe of activeSim.fakeExits) {
+      if (fe.col < minVisCol || fe.col > maxVisCol) continue;
+      this.drawFakeExit(ctx, fe, opts.frameTime);
+    }
+    for (const rd of runningDoors) {
+      this.drawRunningDoor(ctx, rd, opts.frameTime, renderAlpha);
+    }
+    for (const d of activeSim.darts) {
+      this.drawDart(ctx, d, renderAlpha);
+    }
+
+    // 8. Persistent surface-snapped crimson paint decals (never floating in empty air!)
+    for (const splat of exposedSplats) {
+      if (splat.x < camX - 48 || splat.x > camX + WORLD_WIDTH + 48) continue;
+      this.drawDeathSplat(ctx, splat);
+    }
+
+    // 9. Trap X-Ray Overlay (Mercy Escape Hatch)
+    if (opts.xrayActive) {
+      this.renderXRayOverlay(ctx, activeSim.tiles, opts.frameTime, cols, rows, minVisCol, maxVisCol);
+    }
+
+    // 10. Live Moving Ghosts (smoothly interpolated!)
+    for (const g of opts.ghosts) {
+      this.drawGhost(ctx, g, opts.frameTime, renderAlpha, activeSim.worldWidth);
+    }
+
+    // 11. Live Player (frozen in O_O panic during 45ms hit-stop!)
+    if (opts.mode === 'play' && (activeSim.player.alive || opts.hitStopActive)) {
+      const playerAlpha = opts.hitStopActive ? 1 : renderAlpha;
+      this.drawPlayer(ctx, activeSim.player, COLORS.playerBody, 1, opts.frameTime, playerAlpha);
+
+      // Bright 2-frame impact ring on death hit-stop (zero full-canvas wash!)
+      if (opts.hitStopActive && (opts.hitStopFrame === 1 || opts.hitStopFrame === 2)) {
+        const cx = activeSim.player.x + activeSim.player.w * 0.5;
+        const cy = activeSim.player.y + activeSim.player.h * 0.5;
+        const ringR = opts.hitStopFrame === 1 ? 20 : 30;
+        ctx.save();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = opts.hitStopFrame === 1 ? 4.5 : 3;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = COLORS.bloodRed;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR + 5, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 12. Diegetic pre-move onboarding prompts on Room 01 (fades out the instant player moves!)
+    if (opts.mode === 'play' && opts.onboardingCue) {
+      this.drawOnboardingCue(ctx, activeSim, opts.onboardingCue, opts.frameTime, camX);
+    }
+
+    // 13. Pixel-gibs, dust particles & floating pops (smoothly interpolated!)
+    this.drawParticles(ctx, renderAlpha);
+    this.drawPops(ctx);
+
+    // End world-space camera transform; screen-space HUD/vignette follows!
+    ctx.restore();
+
+    // 14. Fail-Reel or Guide Demo floating HUD caption on canvas
+    const topCaption = opts.mode === 'failreel' ? opts.failReelBanner : opts.demoBanner;
+    if (topCaption) {
+      this.drawFailReelCaption(ctx, topCaption);
+    }
+
+    // 14. Crisp radial red edge vignette on death/respawn (keeps center 100% clear!)
+    const vignetteStrength = opts.hitStopActive ? 0.85 : (opts.respawnFlash ?? 0);
+    if (vignetteStrength > 0.01) {
+      this.drawDeathEdgeVignette(ctx, vignetteStrength);
+    }
+
+    ctx.restore();
+  }
+
+  private drawAmbientDustMotes(ctx: CanvasRenderingContext2D, time: number): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(120, 96, 76, 0.13)';
+    for (let i = 0; i < 16; i++) {
+      const seed = i * 97 + 13;
+      const baseX = (seed * 53) % (WORLD_WIDTH - 96) + 48;
+      const baseY = (seed * 37) % (WORLD_HEIGHT - 96) + 48;
+      const x = baseX + Math.sin(time * 0.0005 + i * 1.7) * 14;
+      const y = baseY + Math.cos(time * 0.0004 + i * 2.3) * 10;
+      const r = 1.2 + (i % 3) * 0.55;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawBrickAmbientShadows(
+    ctx: CanvasRenderingContext2D,
+    seamlessGrid: ReadonlySet<number>,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+    minVisCol = 0,
+    maxVisCol = cols - 1,
+  ): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(42, 31, 24, 0.075)';
+    const shadowSize = 7;
+
+    for (const idx of seamlessGrid) {
+      const col = idx % cols;
+      if (col < minVisCol || col > maxVisCol) continue;
+      const row = Math.floor(idx / cols);
+      const x = col * TILE_SIZE;
+      const y = row * TILE_SIZE;
+
+      // Soft under-ceiling shadow
+      if (row + 1 < rows && !seamlessGrid.has(tileIndex(col, row + 1, cols))) {
+        ctx.fillRect(x, y + TILE_SIZE, TILE_SIZE, shadowSize);
+      }
+      // Soft right-of-wall shadow
+      if (col + 1 < cols && !seamlessGrid.has(tileIndex(col + 1, row, cols))) {
+        ctx.fillRect(x + TILE_SIZE, y, shadowSize - 1, TILE_SIZE);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawDeathEdgeVignette(ctx: CanvasRenderingContext2D, strength: number): void {
+    const cx = WORLD_WIDTH * 0.5;
+    const cy = WORLD_HEIGHT * 0.5;
+    const grad = ctx.createRadialGradient(
+      cx,
+      cy,
+      WORLD_WIDTH * 0.3,
+      cx,
+      cy,
+      WORLD_WIDTH * 0.62,
+    );
+    grad.addColorStop(0, 'rgba(220, 38, 38, 0)');
+    grad.addColorStop(0.68, `rgba(220, 38, 38, ${(0.08 * strength).toFixed(3)})`);
+    grad.addColorStop(1, `rgba(220, 38, 38, ${(0.3 * strength).toFixed(3)})`);
+    ctx.save();
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    ctx.restore();
+  }
+
+  private mergeGhostFloors(sims: Simulation[]): GhostFloorState[] {
+    if (sims.length === 0) return [];
+    const rank = { idle: 0, shaking: 1, gone: 2 };
+    return sims[0].ghostFloors.map((base, idx) => {
+      let best = base;
+      for (let i = 1; i < sims.length; i++) {
+        const cand = sims[i].ghostFloors[idx];
+        if (cand && (rank[cand.phase] > rank[best.phase] || (cand.phase === best.phase && cand.ticks > best.ticks))) {
+          best = cand;
+        }
+      }
+      return best;
+    });
+  }
+
+  private mergeDelayedSpikes(sims: Simulation[]): DelayedSpikeState[] {
+    if (sims.length === 0) return [];
+    const rank = { idle: 0, glinting: 1, extended: 2 };
+    return sims[0].delayedSpikes.map((base, idx) => {
+      let best = base;
+      for (let i = 1; i < sims.length; i++) {
+        const cand = sims[i].delayedSpikes[idx];
+        if (cand && (rank[cand.phase] > rank[best.phase] || (cand.phase === best.phase && cand.ticks > best.ticks))) {
+          best = cand;
+        }
+      }
+      return best;
+    });
+  }
+
+  private mergeCeilingSlams(sims: Simulation[]): CeilingSlamState[] {
+    if (sims.length === 0) return [];
+    return sims[0].ceilingSlams.map((base, idx) => {
+      let best = base;
+      for (let i = 1; i < sims.length; i++) {
+        const cand = sims[i].ceilingSlams[idx];
+        if (cand && cand.y > best.y) best = cand;
+      }
+      return best;
+    });
+  }
+
+  private mergeRunningDoors(sims: Simulation[]): RunningDoorState[] {
+    if (sims.length === 0) return [];
+    const rank = { disguised: 0, scurrying: 1, settled: 2 };
+    return sims[0].runningDoors.map((base, idx) => {
+      let best = base;
+      for (let i = 1; i < sims.length; i++) {
+        const cand = sims[i].runningDoors[idx];
+        if (cand && (rank[cand.phase] > rank[best.phase] || (cand.phase === best.phase && cand.ticks > best.ticks))) {
+          best = cand;
+        }
+      }
+      return best;
+    });
+  }
+
+  private mergeGravityFlips(sims: Simulation[]): GravityFlipState[] {
+    if (sims.length === 0) return [];
+    return sims[0].gravityFlips.map((base, idx) => {
+      let best = base;
+      for (let i = 1; i < sims.length; i++) {
+        const cand = sims[i].gravityFlips[idx];
+        if (cand && cand.pulseTicks > best.pulseTicks) best = cand;
+      }
+      return best;
+    });
+  }
+
+  private mergeTrollSprings(sims: Simulation[]): TrollSpringState[] {
+    if (sims.length === 0) return [];
+    return sims[0].trollSprings.map((base, idx) => {
+      let best = base;
+      for (let i = 1; i < sims.length; i++) {
+        const cand = sims[i].trollSprings[idx];
+        if (cand && (cand.bounceTicks > best.bounceTicks || (cand.triggered && !best.triggered))) {
+          best = cand;
+        }
+      }
+      return best;
+    });
+  }
+
+  private renderBaseTiles(
+    ctx: CanvasRenderingContext2D,
+    tiles: readonly TileType[],
+    time: number,
+    concealedCells: ReadonlySet<number>,
+    seamlessGrid?: ReadonlySet<number>,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+    minVisCol = 0,
+    maxVisCol = cols - 1,
+  ): void {
+    for (let row = 0; row < rows; row++) {
+      for (let col = minVisCol; col <= maxVisCol; col++) {
+        const idx = tileIndex(col, row, cols);
+        if (concealedCells.has(idx)) continue;
+
+        const x = col * TILE_SIZE;
+        const y = row * TILE_SIZE;
+        const t = tiles[idx];
+        if (t === Tile.SOLID) {
+          const edges = seamlessGrid
+            ? this.getEdges(seamlessGrid, col, row, cols, rows)
+            : ALL_EXPOSED_EDGES;
+          this.drawBrick(ctx, x, y, col, row, 1, edges);
+        } else if (t === Tile.START) {
+          this.drawStartMarker(ctx, x, y);
+        } else if (t === Tile.EXIT) {
+          const ceiling = isDoorCeilingMounted(tiles, col, row, cols, rows);
+          this.drawExitDoor(ctx, x, y, time, false, 1, 0, ceiling);
+        } else if (t === Tile.SPIKE) {
+          const dir = getStaticSpikeDir(tiles, col, row, cols, rows);
+          this.drawStaticSpikes(ctx, x, y, dir);
+        }
+      }
+    }
+  }
+
+  /**
+   * Seamless neighbor-aware masonry brick: draws outer dark ink border ONLY on exposed
+   * air-facing edges so SOLID walls, dormant Ceiling Slams, intact Ghost Floors, and
+   * Delayed Spikes fuse with ZERO interior seam!
+   */
+  private drawBrick(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    col: number,
+    row: number,
+    alpha = 1,
+    edges: BrickEdges = ALL_EXPOSED_EDGES,
+  ): void {
+    const bx = Math.floor(x);
+    const by = Math.floor(y);
+    const bleedL = edges.leftExposed ? 0 : 0.5;
+    const bleedR = edges.rightExposed ? 0 : 0.5;
+    const bleedT = edges.topExposed ? 0 : 0.5;
+    const bleedB = edges.bottomExposed ? 0 : 0.5;
+    const fillX = bx - bleedL;
+    const fillY = by - bleedT;
+    const fillW = TILE_SIZE + bleedL + bleedR;
+    const fillH = TILE_SIZE + bleedT + bleedB;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = COLORS.wallBase;
+    ctx.fillRect(fillX, fillY, fillW, fillH);
+
+    // Subtle continuous stone mortar texture (identical across all brick types)
+    ctx.fillStyle = COLORS.wallMortar;
+    ctx.fillRect(fillX, by + TILE_SIZE * 0.5 - 1, fillW, 2);
+    const offset = Math.floor((row % 2 === 0 ? 0.35 : 0.65) * TILE_SIZE);
+    ctx.fillRect(bx + offset, fillY, 2, TILE_SIZE * 0.5 + bleedT);
+    ctx.fillRect(bx + ((offset + 22) % TILE_SIZE), by + TILE_SIZE * 0.5, 2, TILE_SIZE * 0.5 + bleedB);
+
+    // Subtle mortar divider on top joins for cohesive masonry without seam outlines
+    if (!edges.topExposed) {
+      ctx.fillStyle = COLORS.wallMortar;
+      ctx.fillRect(fillX, fillY, fillW, 1.5 + bleedT);
+    }
+
+    // Highlight bevel ONLY on exposed top edge
+    if (edges.topExposed) {
+      ctx.fillStyle = COLORS.wallTop;
+      ctx.fillRect(fillX, by + 1, fillW, 5);
+    }
+
+    // Shadow lip ONLY on exposed bottom edge
+    if (edges.bottomExposed) {
+      ctx.fillStyle = COLORS.wallDark;
+      ctx.fillRect(fillX, by + TILE_SIZE - 5, fillW, 4);
+    }
+
+    if ((col + row) % 3 === 0) {
+      ctx.fillStyle = 'rgba(255,255,255,0.05)';
+      ctx.fillRect(bx + 7, by + 11, 6, 3);
+    }
+
+    // Crisp cartoon ink outline ONLY on exposed air-facing edges!
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (edges.topExposed) {
+      ctx.moveTo(fillX, by + 1);
+      ctx.lineTo(fillX + fillW, by + 1);
+    }
+    if (edges.bottomExposed) {
+      ctx.moveTo(fillX, by + TILE_SIZE - 1);
+      ctx.lineTo(fillX + fillW, by + TILE_SIZE - 1);
+    }
+    if (edges.leftExposed) {
+      ctx.moveTo(bx + 1, fillY);
+      ctx.lineTo(bx + 1, fillY + fillH);
+    }
+    if (edges.rightExposed) {
+      ctx.moveTo(bx + TILE_SIZE - 1, fillY);
+      ctx.lineTo(bx + TILE_SIZE - 1, fillY + fillH);
+    }
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  private drawStartMarker(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(249, 87, 56, 0.16)';
+    ctx.fillRect(x + 8, y + TILE_SIZE - 8, TILE_SIZE - 16, 6);
+    ctx.fillStyle = '#f95738';
+    ctx.fillRect(x + 12, y + TILE_SIZE - 5, TILE_SIZE - 24, 3);
+    ctx.restore();
+  }
+
+  private drawExitDoor(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    time: number,
+    scurrying: boolean,
+    facing: 1 | -1,
+    scurryTicks: number,
+    ceilingMounted = false,
+  ): void {
+    ctx.save();
+    if (ceilingMounted) {
+      ctx.translate(x + TILE_SIZE * 0.5, y + TILE_SIZE * 0.5);
+      ctx.scale(1, -1);
+      ctx.translate(-(x + TILE_SIZE * 0.5), -(y + TILE_SIZE * 0.5));
+    }
+
+    const cx = x + TILE_SIZE * 0.5;
+    const pulse = 0.85 + Math.sin(time * 0.006) * 0.15;
+
+    ctx.fillStyle = `rgba(74, 222, 128, ${0.22 * pulse})`;
+    ctx.beginPath();
+    ctx.roundRect(x + 4, y + 2, TILE_SIZE - 8, TILE_SIZE - 2, [14, 14, 2, 2]);
+    ctx.fill();
+
+    if (scurrying) {
+      const stride = Math.sin(scurryTicks * 1.25) * 9;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, y + TILE_SIZE - 4);
+      ctx.lineTo(cx - 6 + stride, y + TILE_SIZE + 8);
+      ctx.moveTo(cx + 6, y + TILE_SIZE - 4);
+      ctx.lineTo(cx + 6 - stride, y + TILE_SIZE + 8);
+      ctx.moveTo(x + 8, y + 26);
+      ctx.lineTo(x + 1 - stride * 0.5, y + 22);
+      ctx.moveTo(x + TILE_SIZE - 8, y + 26);
+      ctx.lineTo(x + TILE_SIZE - 1 - stride * 0.5, y + 22);
+      ctx.stroke();
+    }
+
+    ctx.fillStyle = COLORS.exitFrame;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(x + 8, y + 5, TILE_SIZE - 16, TILE_SIZE - 5, [12, 12, 0, 0]);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.exitFill;
+    ctx.beginPath();
+    ctx.roundRect(x + 12, y + 9, TILE_SIZE - 24, TILE_SIZE - 10, [8, 8, 0, 0]);
+    ctx.fill();
+
+    ctx.fillStyle = COLORS.exitGlow;
+    ctx.globalAlpha = 0.45 * pulse;
+    ctx.fillRect(x + 15, y + 13, 6, TILE_SIZE - 18);
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = COLORS.exitKnob;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(x + TILE_SIZE - 16, y + 29, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    if (scurrying) {
+      const eyeY = y + 18;
+      const look = facing * 1.5;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx - 4.5, eyeY, 3.5, 0, Math.PI * 2);
+      ctx.arc(cx + 4.5, eyeY, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.ink;
+      ctx.beginPath();
+      ctx.arc(cx - 4.5 + look, eyeY, 1.5, 0, Math.PI * 2);
+      ctx.arc(cx + 4.5 + look, eyeY, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private drawStaticSpikes(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    dir: 'up' | 'down',
+  ): void {
+    ctx.save();
+    const count = 3;
+    const w = TILE_SIZE / count;
+    const h = 21;
+
+    for (let i = 0; i < count; i++) {
+      const sx = x + i * w;
+      const tipX = sx + w * 0.5;
+      const baseY = dir === 'up' ? y + TILE_SIZE : y;
+      const tipY = dir === 'up' ? y + TILE_SIZE - h : y + h;
+
+      ctx.fillStyle = COLORS.spikeMetal;
+      ctx.beginPath();
+      ctx.moveTo(sx + 1, baseY);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(sx + w - 1, baseY);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = COLORS.spikeDark;
+      ctx.beginPath();
+      ctx.moveTo(tipX, baseY);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(sx + w - 1, baseY);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = COLORS.spikeTip;
+      ctx.beginPath();
+      ctx.moveTo(tipX - 3.2, dir === 'up' ? tipY + 7 : tipY - 7);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(tipX + 3.2, dir === 'up' ? tipY + 7 : tipY - 7);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(sx + 1, baseY);
+      ctx.lineTo(tipX, tipY);
+      ctx.lineTo(sx + w - 1, baseY);
+      ctx.closePath();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawGhostFloor(
+    ctx: CanvasRenderingContext2D,
+    gf: GhostFloorState,
+    time: number,
+    seamlessGrid: ReadonlySet<number>,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): void {
+    if (gf.phase === 'gone') return;
+    let x = gf.col * TILE_SIZE;
+    let y = gf.row * TILE_SIZE;
+    let alpha = 1;
+    let edges = this.getEdges(seamlessGrid, gf.col, gf.row, cols, rows);
+
+    if (gf.phase === 'shaking') {
+      const shake = gf.ticks <= GHOST_SHAKE_DURATION_TICKS ? 3.8 : 1.8;
+      x += Math.sin(time * 0.16 + gf.col * 3) * shake;
+      y += Math.cos(time * 0.2 + gf.row * 5) * (shake * 0.5);
+      alpha = gf.ticks > GHOST_SHAKE_DURATION_TICKS ? 0.55 : 0.94;
+      edges = ALL_EXPOSED_EDGES;
+    }
+
+    this.drawBrick(ctx, x, y, gf.col, gf.row, alpha, edges);
+
+    if (gf.phase === 'shaking') {
+      ctx.save();
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(x + 12, y + 2);
+      ctx.lineTo(x + 22, y + 18);
+      ctx.lineTo(x + 16, y + 34);
+      ctx.moveTo(x + 22, y + 18);
+      ctx.lineTo(x + 36, y + 28);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawDelayedSpike(
+    ctx: CanvasRenderingContext2D,
+    ds: DelayedSpikeState,
+    seamlessGrid: ReadonlySet<number>,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): void {
+    const x = ds.col * TILE_SIZE;
+    const y = ds.row * TILE_SIZE;
+    this.drawBrick(
+      ctx,
+      x,
+      y,
+      ds.col,
+      ds.row,
+      1,
+      this.getEdges(seamlessGrid, ds.col, ds.row, cols, rows),
+    );
+
+    if (ds.phase === 'glinting') {
+      ctx.save();
+      const prog = ds.ticks / 6;
+      const gx = x + 8 + prog * (TILE_SIZE - 16);
+      const gy = ds.dir === 'up' ? y + 2 : y + TILE_SIZE - 2;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - 9);
+      ctx.lineTo(gx + 3, gy - 3);
+      ctx.lineTo(gx + 9, gy);
+      ctx.lineTo(gx + 3, gy + 3);
+      ctx.lineTo(gx, gy + 9);
+      ctx.lineTo(gx - 3, gy + 3);
+      ctx.lineTo(gx - 9, gy);
+      ctx.lineTo(gx - 3, gy - 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    } else if (ds.phase === 'extended') {
+      if (ds.dir === 'up') {
+        this.drawStaticSpikes(ctx, x, y - TILE_SIZE, 'up');
+      } else {
+        this.drawStaticSpikes(ctx, x, y + TILE_SIZE, 'down');
+      }
+    }
+  }
+
+  private drawCeilingSlam(
+    ctx: CanvasRenderingContext2D,
+    cs: CeilingSlamState,
+    smeared: boolean,
+    seamlessGrid: ReadonlySet<number>,
+    renderAlpha = 1,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): void {
+    let x = cs.x;
+    const y = cs.prevY + (cs.y - cs.prevY) * renderAlpha;
+
+    if (cs.phase === 'idle') {
+      // 100% seamless brick with ZERO interior border seam while dormant!
+      this.drawBrick(
+        ctx,
+        x,
+        y,
+        cs.col,
+        cs.row,
+        1,
+        this.getEdges(seamlessGrid, cs.col, cs.row, cols, rows),
+      );
+      return;
+    }
+
+    if (cs.phase === 'telling') {
+      x += cs.ticks % 2 === 0 ? -2.5 : 2.5;
+    }
+
+    // Once triggered, pops free as a distinct heavy Thwomp block with full ink border!
+    this.drawBrick(ctx, x, y, cs.col, cs.row, 1, ALL_EXPOSED_EDGES);
+
+    ctx.save();
+    ctx.fillStyle = '#26211e';
+    ctx.fillRect(x + 2, y + TILE_SIZE - 11, TILE_SIZE - 4, 9);
+
+    // Crush splatter attached directly to the bottom edge of the Ceiling Slam block!
+    if (smeared) {
+      ctx.fillStyle = COLORS.bloodRed;
+      ctx.fillRect(x + 3, y + TILE_SIZE - 7, TILE_SIZE - 6, 6);
+      ctx.fillStyle = COLORS.bloodDark;
+      ctx.fillRect(x + 9, y + TILE_SIZE - 5, 11, 5);
+      ctx.fillRect(x + 27, y + TILE_SIZE - 4, 9, 4);
+      // Tiny hanging crimson droplets moving with the block
+      ctx.fillStyle = COLORS.bloodRed;
+      ctx.fillRect(x + 12, y + TILE_SIZE - 1, 3, 4);
+      ctx.fillRect(x + 32, y + TILE_SIZE - 1, 2.5, 3);
+    }
+
+    const cx = x + TILE_SIZE * 0.5;
+    const cy = y + 21;
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(cx - 11, cy - 3, 7, 5);
+    ctx.fillRect(cx + 4, cy - 3, 7, 5);
+    ctx.fillStyle = COLORS.ink;
+    ctx.fillRect(cx - 8, cy - 1, 3, 3);
+    ctx.fillRect(cx + 5, cy - 1, 3, 3);
+
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(cx - 13, cy - 7);
+    ctx.lineTo(cx - 2, cy - 3);
+    ctx.moveTo(cx + 13, cy - 7);
+    ctx.lineTo(cx + 2, cy - 3);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawRunningDoor(
+    ctx: CanvasRenderingContext2D,
+    rd: RunningDoorState,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const rx = rd.prevX + (rd.x - rd.prevX) * renderAlpha;
+    const ry = rd.prevY + (rd.y - rd.prevY) * renderAlpha;
+    this.drawExitDoor(
+      ctx,
+      rx,
+      ry,
+      time,
+      rd.phase === 'scurrying',
+      rd.facing,
+      rd.ticks,
+      rd.ceilingMounted,
+    );
+  }
+
+  private drawGravityFlip(ctx: CanvasRenderingContext2D, gf: GravityFlipState): void {
+    if (gf.pulseTicks <= 0) return;
+
+    const x = gf.col * TILE_SIZE;
+    const y = gf.row * TILE_SIZE;
+    const cx = x + TILE_SIZE * 0.5;
+    const cy = y + TILE_SIZE * 0.5;
+    const prog = 1 - gf.pulseTicks / 24;
+    const alpha = Math.max(0, 1 - prog);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 10 + prog * 24, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 8, cy + 4);
+    ctx.lineTo(cx, cy - 5);
+    ctx.lineTo(cx + 8, cy + 4);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawTrollSpring(ctx: CanvasRenderingContext2D, ts: TrollSpringState, time: number): void {
+    const x = ts.col * TILE_SIZE;
+    const y = ts.row * TILE_SIZE;
+    const cx = x + TILE_SIZE * 0.5;
+    const baseY = y + TILE_SIZE;
+
+    ctx.save();
+    if (!ts.triggered) {
+      ctx.fillStyle = COLORS.flagGold;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(x + 8, baseY - 8, TILE_SIZE - 16, 8, [4, 4, 0, 0]);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx - 4, baseY - 8);
+      ctx.lineTo(cx - 4, y + 10);
+      ctx.stroke();
+
+      const wave = Math.sin(time * 0.008) * 2.5;
+      ctx.fillStyle = COLORS.flagTeal;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx - 3, y + 11);
+      ctx.lineTo(cx + 16, y + 16 + wave);
+      ctx.lineTo(cx - 3, y + 25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx + 4, y + 17 + wave * 0.4, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const springStretch = ts.bounceTicks > 0 ? 14 + Math.sin(ts.bounceTicks * 0.9) * 8 : 10;
+      const topY = baseY - 8 - springStretch;
+
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, baseY - 3);
+      ctx.lineTo(cx + 10, baseY - 3 - springStretch * 0.33);
+      ctx.lineTo(cx - 10, baseY - 3 - springStretch * 0.66);
+      ctx.lineTo(cx + 10, topY + 4);
+      ctx.stroke();
+
+      ctx.fillStyle = '#ef4444';
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(x + 7, topY - 4, TILE_SIZE - 14, 9, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(x + 12, baseY - 4);
+      ctx.lineTo(x + 4, y + 24);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawCheckpoint(ctx: CanvasRenderingContext2D, cp: CheckpointState, time: number): void {
+    const x = cp.col * TILE_SIZE;
+    const y = cp.row * TILE_SIZE;
+    const cx = x + TILE_SIZE * 0.5;
+    const baseY = y + TILE_SIZE;
+
+    ctx.save();
+    // Base pedestal (100% identical to Troll Spring while idle so players genuinely test flags!)
+    ctx.fillStyle = cp.activated ? '#10b981' : COLORS.flagGold;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(x + 8, baseY - 8, TILE_SIZE - 16, 8, [4, 4, 0, 0]);
+    ctx.fill();
+    ctx.stroke();
+
+    // Flagpole
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(cx - 4, baseY - 8);
+    ctx.lineTo(cx - 4, y + 10);
+    ctx.stroke();
+
+    // Banner (waves bright emerald/gold once activated!)
+    const wave = Math.sin(time * (cp.activated ? 0.012 : 0.008)) * 2.5;
+    ctx.fillStyle = cp.activated ? '#22c55e' : COLORS.flagTeal;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx - 3, y + 11);
+    ctx.lineTo(cx + 16, y + 16 + wave);
+    ctx.lineTo(cx - 3, y + 25);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    if (cp.activated) {
+      // Gold star dot + celebratory pulse ring
+      ctx.fillStyle = '#fde047';
+      ctx.beginPath();
+      ctx.arc(cx + 4, y + 17 + wave * 0.4, 2.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (cp.pulseTicks > 0) {
+        const prog = 1 - cp.pulseTicks / 28;
+        ctx.globalAlpha = Math.max(0, 1 - prog);
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(cx, y + TILE_SIZE * 0.5, 12 + prog * 28, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx + 4, y + 17 + wave * 0.4, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawPopWall(ctx: CanvasRenderingContext2D, pw: PopWallState): void {
+    if (!pw.popped) return;
+    const x = pw.col * TILE_SIZE;
+    const y = pw.row * TILE_SIZE;
+    this.drawBrick(ctx, x, y, pw.col, pw.row, 1, ALL_EXPOSED_EDGES);
+
+    ctx.save();
+    // Subtle gold snap rim
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 3, y + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+
+    // Smug Kaizo ¬_¬ eyes!
+    const cx = x + TILE_SIZE * 0.5;
+    const cy = y + TILE_SIZE * 0.46;
+    ctx.fillStyle = '#fef3c7';
+    ctx.fillRect(cx - 12, cy - 3, 8, 5);
+    ctx.fillRect(cx + 4, cy - 3, 8, 5);
+    ctx.fillStyle = COLORS.ink;
+    ctx.fillRect(cx - 9, cy - 1, 4, 3);
+    ctx.fillRect(cx + 7, cy - 1, 4, 3);
+    ctx.fillRect(cx - 6, cy + 9, 12, 2.2);
+    ctx.restore();
+  }
+
+  private drawFakeExit(ctx: CanvasRenderingContext2D, fe: FakeExitState, time: number): void {
+    const x = fe.col * TILE_SIZE;
+    const y = fe.row * TILE_SIZE;
+    if (fe.phase === 'disguised' || fe.phase === 'teasing') {
+      this.drawExitDoor(ctx, x, y, time, false, 1, 0, fe.ceilingMounted);
+      if (fe.phase === 'teasing') {
+        ctx.save();
+        ctx.strokeStyle = '#fde047';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(x + 5, y + 3, TILE_SIZE - 10, TILE_SIZE - 4);
+        ctx.restore();
+      }
+      return;
+    }
+
+    // Betrayed! Angry crimson door with >:) eyes & teeth
+    ctx.save();
+    if (fe.ceilingMounted) {
+      ctx.translate(x + TILE_SIZE * 0.5, y + TILE_SIZE * 0.5);
+      ctx.scale(1, -1);
+      ctx.translate(-(x + TILE_SIZE * 0.5), -(y + TILE_SIZE * 0.5));
+    }
+    const cx = x + TILE_SIZE * 0.5;
+    ctx.fillStyle = '#7f1d1d';
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.roundRect(x + 8, y + 5, TILE_SIZE - 16, TILE_SIZE - 5, [12, 12, 0, 0]);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.roundRect(x + 12, y + 9, TILE_SIZE - 24, TILE_SIZE - 10, [8, 8, 0, 0]);
+    ctx.fill();
+
+    // Angry glowing yellow eyes
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(cx - 9, y + 17, 6, 4);
+    ctx.fillRect(cx + 3, y + 17, 6, 4);
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 10, y + 14);
+    ctx.lineTo(cx - 2, y + 18);
+    ctx.moveTo(cx + 10, y + 14);
+    ctx.lineTo(cx + 2, y + 18);
+    ctx.stroke();
+
+    // Jagged grin
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(cx - 8, y + 30);
+    ctx.lineTo(cx - 4, y + 36);
+    ctx.lineTo(cx, y + 30);
+    ctx.lineTo(cx + 4, y + 36);
+    ctx.lineTo(cx + 8, y + 30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawSideSpike(
+    ctx: CanvasRenderingContext2D,
+    ss: SideSpikeState,
+    seamlessGrid: ReadonlySet<number>,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+  ): void {
+    const x = ss.col * TILE_SIZE;
+    const y = ss.row * TILE_SIZE;
+    this.drawBrick(
+      ctx,
+      x,
+      y,
+      ss.col,
+      ss.row,
+      1,
+      this.getEdges(seamlessGrid, ss.col, ss.row, cols, rows),
+    );
+    if (ss.phase === 'glinting') {
+      ctx.save();
+      const gx = ss.fireDir === 1 ? x + TILE_SIZE - 3 : x + 3;
+      const gy = y + TILE_SIZE * 0.5;
+      ctx.fillStyle = '#ef4444';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawDart(
+    ctx: CanvasRenderingContext2D,
+    d: DartProjectile,
+    renderAlpha = 1,
+  ): void {
+    if (!d.active) return;
+    const rx = d.prevX + (d.x - d.prevX) * renderAlpha;
+    const ry = d.prevY + (d.y - d.prevY) * renderAlpha;
+    const midY = ry + 7;
+
+    ctx.save();
+    // Speed trail
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
+    const trailX = d.dir === 1 ? rx - 14 : rx + 24;
+    ctx.fillRect(trailX, ry + 3, 16, 8);
+
+    // Metallic dart spearhead
+    ctx.fillStyle = COLORS.spikeMetal;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    if (d.dir === 1) {
+      ctx.moveTo(rx + 26, midY);
+      ctx.lineTo(rx, ry);
+      ctx.lineTo(rx + 5, midY);
+      ctx.lineTo(rx, ry + 14);
+    } else {
+      ctx.moveTo(rx, midY);
+      ctx.lineTo(rx + 26, ry);
+      ctx.lineTo(rx + 21, midY);
+      ctx.lineTo(rx + 26, ry + 14);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Red tip accent
+    ctx.fillStyle = COLORS.spikeTip;
+    ctx.beginPath();
+    if (d.dir === 1) {
+      ctx.moveTo(rx + 26, midY);
+      ctx.lineTo(rx + 17, midY - 3.5);
+      ctx.lineTo(rx + 17, midY + 3.5);
+    } else {
+      ctx.moveTo(rx, midY);
+      ctx.lineTo(rx + 9, midY - 3.5);
+      ctx.lineTo(rx + 9, midY + 3.5);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  private drawReverseZone(ctx: CanvasRenderingContext2D, rz: ReverseZoneState): void {
+    if (rz.pulseTicks <= 0) return;
+    const cx = rz.col * TILE_SIZE + TILE_SIZE * 0.5;
+    const cy = rz.row * TILE_SIZE + TILE_SIZE * 0.5;
+    const prog = 1 - rz.pulseTicks / 26;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - prog);
+    ctx.strokeStyle = '#06b6d4';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 10 + prog * 24, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#0891b2';
+    ctx.font = '800 14px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('⇄', cx, cy);
+    ctx.restore();
+  }
+
+  private drawMovingChunk(
+    ctx: CanvasRenderingContext2D,
+    ch: MovingChunkState,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const rx = ch.prevX + (ch.x - ch.prevX) * renderAlpha;
+    const ry = ch.prevY + (ch.y - ch.prevY) * renderAlpha;
+    const tileSet = new Set<string>();
+    for (const ct of ch.tiles) {
+      if (
+        ct.tile === Tile.SOLID ||
+        ct.tile === Tile.DELAYED_SPIKE ||
+        ct.tile === Tile.GHOST_FLOOR ||
+        ct.tile === Tile.SIDE_SPIKE ||
+        ct.tile === Tile.POP_WALL
+      ) {
+        tileSet.add(`${ct.dx},${ct.dy}`);
+      }
+    }
+
+    for (const ct of ch.tiles) {
+      const x = rx + ct.dx * TILE_SIZE;
+      const y = ry + ct.dy * TILE_SIZE;
+      if (ct.tile === Tile.SPIKE) {
+        this.drawStaticSpikes(ctx, x, y, 'up');
+      } else if (ct.tile === Tile.EXIT) {
+        this.drawExitDoor(ctx, x, y, time, false, 1, 0, false);
+      } else if (tileSet.has(`${ct.dx},${ct.dy}`)) {
+        const edges: BrickEdges = {
+          topExposed: !tileSet.has(`${ct.dx},${ct.dy - 1}`),
+          bottomExposed: !tileSet.has(`${ct.dx},${ct.dy + 1}`),
+          leftExposed: !tileSet.has(`${ct.dx - 1},${ct.dy}`),
+          rightExposed: !tileSet.has(`${ct.dx + 1},${ct.dy}`),
+        };
+        this.drawBrick(ctx, x, y, ct.dx, ct.dy, 1, edges);
+      }
+    }
+  }
+
+  private drawPlayer(
+    ctx: CanvasRenderingContext2D,
+    p: PlayerState,
+    bodyColor: string,
+    alpha: number,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    const rx = p.prevX + (p.x - p.prevX) * renderAlpha;
+    const ry = p.prevY + (p.y - p.prevY) * renderAlpha;
+    const cx = rx + p.w * 0.5;
+    const anchorY = p.gravityDir === 1 ? ry + p.h : ry;
+
+    ctx.translate(cx, anchorY);
+    if (p.gravityDir === -1) {
+      ctx.scale(1, -1);
+    }
+
+    const bob = p.onGround && Math.abs(p.vx) > 25 ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5 : 0;
+    const tilt = Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
+    ctx.translate(0, -bob);
+    ctx.rotate(tilt);
+    ctx.scale(p.scaleX, p.scaleY);
+
+    const w = p.w;
+    const h = p.h;
+    const left = -w * 0.5;
+    const top = -h;
+
+    const stride = p.onGround ? Math.sin(p.runCycle * 2) * 3.5 : 2.5;
+    ctx.fillStyle = COLORS.ink;
+    ctx.fillRect(-7 + stride, -3, 5, 4);
+    ctx.fillRect(2 - stride, -3, 5, 4);
+
+    ctx.fillStyle = bodyColor;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(left, top, w, h - 2, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    ctx.fillRect(left + 4, top + 3, w - 8, 4);
+
+    const lookX = p.won ? 0 : p.facing * 2.4;
+    const eyeY = top + 11;
+
+    if (p.won) {
+      // Cheerful victorious ^_^ face when settled in the doorway
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY + 1, 2.8, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(4.6, eyeY + 1, 2.8, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(0, top + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    } else if (p.panic) {
+      const jitter = Math.sin(time * 0.45) * 0.9;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(-5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
+      ctx.arc(5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.ink;
+      ctx.beginPath();
+      ctx.arc(-5.2 + lookX * 0.3 + jitter, eyeY, 1.3, 0, Math.PI * 2);
+      ctx.arc(5.2 + lookX * 0.3 - jitter, eyeY, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = COLORS.ink;
+      ctx.beginPath();
+      ctx.ellipse(lookX * 0.25, top + 20.5, 3.6, 4.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(-4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
+      ctx.arc(4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.ink;
+      ctx.beginPath();
+      ctx.arc(-4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
+      ctx.arc(4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-2.5 + lookX * 0.4, top + 19);
+      ctx.quadraticCurveTo(lookX * 0.5, top + 21.5, 3 + lookX * 0.4, top + 18.5);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Floating cyan ⇄ indicator above hero whenever Left/Right controls are inverted!
+    if (p.controlsReversed && p.alive && !p.won) {
+      const bobIcon = Math.sin(time * 0.012) * 2.5;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '800 13px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const ix = rx + p.w * 0.5;
+      const iy = (p.gravityDir === 1 ? ry - 12 : ry + p.h + 12) + bobIcon;
+      ctx.fillStyle = 'rgba(20, 16, 14, 0.84)';
+      ctx.beginPath();
+      ctx.roundRect(ix - 11, iy - 8, 22, 16, 5);
+      ctx.fill();
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText('⇄', ix, iy + 0.5);
+      ctx.restore();
+    }
+  }
+
+  private drawGhost(
+    ctx: CanvasRenderingContext2D,
+    g: GhostRenderFrame,
+    time: number,
+    renderAlpha = 1,
+    worldWidth = WORLD_WIDTH,
+  ): void {
+    const p = g.player;
+    if (p.alive) {
+      this.drawPlayer(ctx, p, g.color, g.alpha, time, renderAlpha);
+      if (g.label) {
+        ctx.save();
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        const rx = p.prevX + (p.x - p.prevX) * renderAlpha;
+        const ry = p.prevY + (p.y - p.prevY) * renderAlpha;
+        const lx = rx + p.w * 0.5;
+        const ly = Math.max(14, ry - 7 - (g.labelOffsetY ?? 0));
+        ctx.fillStyle = 'rgba(29, 23, 20, 0.8)';
+        const w = ctx.measureText(g.label).width + 8;
+        ctx.beginPath();
+        ctx.roundRect(lx - w * 0.5, ly - 10, w, 13, 4);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(g.label, lx, ly);
+        ctx.restore();
+      }
+    } else if (g.showDeadMarker) {
+      ctx.save();
+      const cx = Math.max(14, Math.min(worldWidth - 14, p.x + p.w * 0.5));
+      const cy = Math.max(14, Math.min(WORLD_HEIGHT - 14, p.y + p.h * 0.5));
+      ctx.strokeStyle = g.color;
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 5, cy - 5);
+      ctx.lineTo(cx + 5, cy + 5);
+      ctx.moveTo(cx + 5, cy - 5);
+      ctx.lineTo(cx - 5, cy + 5);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawDeathSplat(ctx: CanvasRenderingContext2D, splat: DeathSplat): void {
+    ctx.save();
+    ctx.translate(splat.x, splat.y);
+    ctx.fillStyle = splat.color;
+    ctx.globalAlpha = 0.74;
+
+    if (splat.surface === 'floor' || splat.surface === 'anvil' || splat.surface === 'spike') {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, splat.radius * 1.45, splat.radius * 0.45, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < 4; i++) {
+        const dx = ((splat.seed + i * 19) % 24) - 12;
+        const dripH = 4 + ((splat.seed + i * 7) % 8);
+        ctx.fillRect(dx, 0, 3, dripH);
+      }
+    } else if (splat.surface === 'ceiling') {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, splat.radius * 1.4, splat.radius * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (let i = 0; i < 3; i++) {
+        const dx = ((splat.seed + i * 17) % 20) - 10;
+        const dripH = 5 + ((splat.seed + i * 5) % 8);
+        ctx.fillRect(dx, 0, 2.5, dripH);
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, splat.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (let i = 0; i < 4; i++) {
+      const ang = (splat.seed * 0.37 + i * 1.45) % Math.PI;
+      const dist = splat.radius * (0.85 + ((splat.seed + i * 17) % 8) * 0.08);
+      const r = 1.6 + ((splat.seed + i * 7) % 3);
+      const dy = splat.surface === 'ceiling' ? Math.sin(ang) * dist * 0.5 : -Math.sin(ang) * dist * 0.35;
+      ctx.beginPath();
+      ctx.arc(Math.cos(ang) * dist, dy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private renderXRayOverlay(
+    ctx: CanvasRenderingContext2D,
+    tiles: readonly TileType[],
+    time: number,
+    cols = GRID_COLS,
+    rows = GRID_ROWS,
+    minVisCol = 0,
+    maxVisCol = cols - 1,
+  ): void {
+    ctx.save();
+    const dashOffset = -(time * 0.03) % 12;
+
+    for (let row = 0; row < rows; row++) {
+      for (let col = minVisCol; col <= maxVisCol; col++) {
+        const t = tiles[tileIndex(col, row, cols)];
+        const x = col * TILE_SIZE;
+        const y = row * TILE_SIZE;
+        let label = '';
+        let color = '';
+
+        if (t === Tile.GHOST_FLOOR) {
+          label = 'GHOST';
+          color = '#38bdf8';
+        } else if (t === Tile.RUNNING_EXIT) {
+          label = 'RUNS!';
+          color = '#facc15';
+        } else if (t === Tile.CEILING_SLAM) {
+          label = 'DROP';
+          color = '#fb923c';
+          ctx.strokeStyle = 'rgba(251, 146, 60, 0.55)';
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 5]);
+          ctx.lineDashOffset = dashOffset;
+          ctx.beginPath();
+          ctx.moveTo(x + TILE_SIZE * 0.5, y + TILE_SIZE);
+          ctx.lineTo(x + TILE_SIZE * 0.5, WORLD_HEIGHT - TILE_SIZE);
+          ctx.stroke();
+        } else if (t === Tile.DELAYED_SPIKE) {
+          const dir = getDelayedSpikeDir(tiles, col, row, cols, rows);
+          label = dir === 'down' ? 'SPIKE↓' : 'SPIKE↑';
+          color = '#f87171';
+        } else if (t === Tile.GRAVITY_FLIP) {
+          label = 'FLIP!';
+          color = '#0ea5e9';
+        } else if (t === Tile.TROLL_SPRING) {
+          label = 'TRAP!';
+          color = '#f43f5e';
+        } else if (t === Tile.CHECKPOINT) {
+          label = 'SAVE';
+          color = '#22c55e';
+        } else if (t === Tile.POP_WALL) {
+          label = 'KAIZO';
+          color = '#facc15';
+        } else if (t === Tile.FAKE_EXIT) {
+          label = 'FAKE!';
+          color = '#ef4444';
+        } else if (t === Tile.SIDE_SPIKE) {
+          label = 'DART';
+          color = '#fb7185';
+        } else if (t === Tile.REVERSE_CONTROLS) {
+          label = 'SWAP⇄';
+          color = '#22d3ee';
+        }
+
+        if (label) {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2.4;
+          ctx.setLineDash([5, 4]);
+          ctx.lineDashOffset = dashOffset;
+          ctx.strokeRect(x + 3, y + 3, TILE_SIZE - 6, TILE_SIZE - 6);
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = 'rgba(20, 16, 14, 0.86)';
+          ctx.fillRect(x + 3, y + TILE_SIZE * 0.5 - 8, TILE_SIZE - 6, 16);
+          ctx.fillStyle = color;
+          ctx.font = '800 9px "JetBrains Mono", monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, x + TILE_SIZE * 0.5, y + TILE_SIZE * 0.5);
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  private computeGravFlipDirections(
+    tiles: readonly TileType[],
+    hover?: { col: number; row: number } | null,
+    includeHover = false,
+  ): Map<number, 'up' | 'down'> {
+    let startCol = 1;
+    let startRow = GRID_ROWS - 3;
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        if (tiles[tileIndex(c, r)] === Tile.START) {
+          startCol = c;
+          startRow = r;
+        }
+      }
+    }
+
+    const flips: Array<{ col: number; row: number; idx: number }> = [];
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const idx = tileIndex(c, r);
+        if (tiles[idx] === Tile.GRAVITY_FLIP) {
+          flips.push({ col: c, row: r, idx });
+        }
+      }
+    }
+    if (includeHover && hover) {
+      const hIdx = tileIndex(hover.col, hover.row);
+      if (tiles[hIdx] !== Tile.GRAVITY_FLIP) {
+        flips.push({ col: hover.col, row: hover.row, idx: hIdx });
+      }
+    }
+
+    // Order flips sequentially from Start so the i-th flip reverses the (i-1)-th flip!
+    flips.sort((a, b) => {
+      const da = Math.abs(a.col - startCol);
+      const db = Math.abs(b.col - startCol);
+      if (da !== db) return da - db;
+      return Math.abs(a.row - startRow) - Math.abs(b.row - startRow);
+    });
+
+    const dirs = new Map<number, 'up' | 'down'>();
+    flips.forEach((f, i) => {
+      dirs.set(f.idx, i % 2 === 0 ? 'up' : 'down');
+    });
+    return dirs;
+  }
+
+  private renderEditorWorld(
+    ctx: CanvasRenderingContext2D,
+    tiles: readonly TileType[],
+    hover: { col: number; row: number } | null,
+    selectedTile: TileType | undefined,
+    time: number,
+  ): void {
+    this.renderBaseTiles(ctx, tiles, time, new Set());
+
+    const includeHoverFlip =
+      selectedTile === Tile.GRAVITY_FLIP &&
+      hover !== null &&
+      hover.col >= 0 &&
+      hover.col < GRID_COLS &&
+      hover.row >= 0 &&
+      hover.row < GRID_ROWS;
+    const flipDirs = this.computeGravFlipDirections(tiles, hover, includeHoverFlip);
+
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const idx = tileIndex(col, row);
+        const t = tiles[idx];
+        const x = col * TILE_SIZE;
+        const y = row * TILE_SIZE;
+
+        if (t === Tile.START) {
+          ctx.save();
+          ctx.fillStyle = COLORS.playerBody;
+          ctx.strokeStyle = COLORS.ink;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(x + 12, y + 16, 24, 28, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.restore();
+        } else if (t === Tile.GHOST_FLOOR) {
+          this.drawBrick(ctx, x, y, col, row, 0.85, ALL_EXPOSED_EDGES);
+          this.drawEditorBadge(ctx, x, y, 'GHOST', '#38bdf8');
+        } else if (t === Tile.RUNNING_EXIT) {
+          const ceiling = isDoorCeilingMounted(tiles, col, row);
+          this.drawExitDoor(ctx, x, y, time, true, 1, Math.floor(time / 40), ceiling);
+          this.drawEditorBadge(ctx, x, y, 'RUN!', '#facc15');
+        } else if (t === Tile.CEILING_SLAM) {
+          this.drawBrick(ctx, x, y, col, row, 1, ALL_EXPOSED_EDGES);
+          this.drawEditorBadge(ctx, x, y, 'SLAM↓', '#fb923c');
+        } else if (t === Tile.DELAYED_SPIKE) {
+          const dir = getDelayedSpikeDir(tiles, col, row);
+          this.drawBrick(ctx, x, y, col, row, 1, ALL_EXPOSED_EDGES);
+          this.drawEditorBadge(ctx, x, y, dir === 'down' ? 'POP↓' : 'POP↑', '#f87171');
+        } else if (t === Tile.GRAVITY_FLIP) {
+          const fDir = flipDirs.get(idx) ?? 'up';
+          const isDown = fDir === 'down';
+          ctx.save();
+          ctx.fillStyle = isDown ? 'rgba(99, 102, 241, 0.16)' : 'rgba(14, 165, 233, 0.16)';
+          ctx.strokeStyle = isDown ? '#4f46e5' : '#0284c7';
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          ctx.fillRect(x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          ctx.restore();
+          this.drawEditorBadge(ctx, x, y, isDown ? 'FLIP↓' : 'FLIP↑', isDown ? '#a5b4fc' : '#38bdf8');
+        } else if (t === Tile.TROLL_SPRING) {
+          this.drawTrollSpring(
+            ctx,
+            { col, row, triggered: false, bounceTicks: 0, launchDir: -1 },
+            time,
+          );
+          this.drawEditorBadge(ctx, x, y, 'TROLL', '#f43f5e');
+        } else if (t === Tile.CHECKPOINT) {
+          this.drawCheckpoint(ctx, { col, row, activated: true, pulseTicks: 0 }, time);
+          this.drawEditorBadge(ctx, x, y, 'SAVE', '#22c55e');
+        } else if (t === Tile.POP_WALL) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(250, 204, 21, 0.14)';
+          ctx.strokeStyle = '#eab308';
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          ctx.fillRect(x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          ctx.restore();
+          this.drawEditorBadge(ctx, x, y, 'KAIZO', '#facc15');
+        } else if (t === Tile.FAKE_EXIT) {
+          const ceiling = isDoorCeilingMounted(tiles, col, row);
+          this.drawExitDoor(ctx, x, y, time, false, 1, 0, ceiling);
+          this.drawEditorBadge(ctx, x, y, 'FAKE!', '#ef4444');
+        } else if (t === Tile.SIDE_SPIKE) {
+          this.drawBrick(ctx, x, y, col, row, 1, ALL_EXPOSED_EDGES);
+          this.drawEditorBadge(ctx, x, y, 'DART', '#fb7185');
+        } else if (t === Tile.REVERSE_CONTROLS) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(6, 182, 212, 0.16)';
+          ctx.strokeStyle = '#06b6d4';
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          ctx.fillRect(x + 4, y + 4, TILE_SIZE - 8, TILE_SIZE - 8);
+          ctx.restore();
+          this.drawEditorBadge(ctx, x, y, 'SWAP⇄', '#22d3ee');
+        }
+      }
+    }
+
+    // Draw faint dashed trajectory/zone previews for all placed Anvil, Run Door & Grav Flip traps!
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const idx = tileIndex(col, row);
+        const t = tiles[idx];
+        if (t === Tile.CEILING_SLAM || t === Tile.RUNNING_EXIT || t === Tile.GRAVITY_FLIP) {
+          this.drawEditorTrapPreview(ctx, tiles, col, row, t, false, time, flipDirs.get(idx));
+        }
+      }
+    }
+
+    if (hover && hover.col >= 0 && hover.col < GRID_COLS && hover.row >= 0 && hover.row < GRID_ROWS) {
+      if (
+        selectedTile === Tile.CEILING_SLAM ||
+        selectedTile === Tile.RUNNING_EXIT ||
+        selectedTile === Tile.GRAVITY_FLIP
+      ) {
+        const hIdx = tileIndex(hover.col, hover.row);
+        if (tiles[hIdx] !== selectedTile) {
+          this.drawEditorTrapPreview(
+            ctx,
+            tiles,
+            hover.col,
+            hover.row,
+            selectedTile,
+            true,
+            time,
+            flipDirs.get(hIdx),
+          );
+        }
+      }
+
+      const hx = hover.col * TILE_SIZE;
+      const hy = hover.row * TILE_SIZE;
+      ctx.save();
+      ctx.strokeStyle = selectedTile === Tile.EMPTY ? '#dc2626' : '#f95738';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(hx + 2, hy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+      ctx.fillStyle =
+        selectedTile === Tile.EMPTY ? 'rgba(220,38,38,0.12)' : 'rgba(249,87,56,0.14)';
+      ctx.fillRect(hx + 2, hy + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+      ctx.restore();
+    }
+  }
+
+  private drawEditorTrapPreview(
+    ctx: CanvasRenderingContext2D,
+    tiles: readonly TileType[],
+    col: number,
+    row: number,
+    tile: TileType,
+    isHover: boolean,
+    time: number,
+    flipDir: 'up' | 'down' = 'up',
+  ): void {
+    const cx = col * TILE_SIZE + TILE_SIZE * 0.5;
+    const cy = row * TILE_SIZE + TILE_SIZE * 0.5;
+    const dashOffset = -(time * 0.025) % 12;
+    const alpha = isHover ? 0.5 : 0.72;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.lineCap = 'round';
+
+    if (tile === Tile.CEILING_SLAM) {
+      let endY = (GRID_ROWS - 1) * TILE_SIZE;
+      for (let r = row + 1; r < GRID_ROWS; r++) {
+        const below = tiles[tileIndex(col, r)];
+        if (below === Tile.SOLID || below === Tile.DELAYED_SPIKE || below === Tile.GHOST_FLOOR) {
+          endY = r * TILE_SIZE;
+          break;
+        }
+      }
+      const startY = (row + 1) * TILE_SIZE + 2;
+      if (endY > startY + 8) {
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
+        ctx.fillRect(col * TILE_SIZE + 8, startY, TILE_SIZE - 16, endY - startY);
+
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([6, 5]);
+        ctx.lineDashOffset = dashOffset;
+        ctx.beginPath();
+        ctx.moveTo(cx, startY);
+        ctx.lineTo(cx, endY - 7);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(cx, endY - 2);
+        ctx.lineTo(cx - 6, endY - 11);
+        ctx.lineTo(cx + 6, endY - 11);
+        ctx.closePath();
+        ctx.fill();
+      }
+    } else if (tile === Tile.GRAVITY_FLIP) {
+      if (flipDir === 'up') {
+        // Odd flip (1st, 3rd...): launches character UP to the ceiling!
+        let topY = TILE_SIZE;
+        for (let r = row - 1; r >= 0; r--) {
+          const above = tiles[tileIndex(col, r)];
+          if (above === Tile.SOLID || above === Tile.DELAYED_SPIKE || above === Tile.CEILING_SLAM) {
+            topY = (r + 1) * TILE_SIZE;
+            break;
+          }
+        }
+        const startY = row * TILE_SIZE - 2;
+        if (startY > topY + 8) {
+          ctx.fillStyle = 'rgba(14, 165, 233, 0.08)';
+          ctx.fillRect(col * TILE_SIZE + 10, topY, TILE_SIZE - 20, startY - topY);
+
+          ctx.strokeStyle = '#0284c7';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([6, 5]);
+          ctx.lineDashOffset = dashOffset;
+          ctx.beginPath();
+          ctx.moveTo(cx, startY);
+          ctx.lineTo(cx, topY + 7);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = '#0284c7';
+          ctx.beginPath();
+          ctx.moveTo(cx, topY + 2);
+          ctx.lineTo(cx - 6, topY + 11);
+          ctx.lineTo(cx + 6, topY + 11);
+          ctx.closePath();
+          ctx.fill();
+        }
+      } else {
+        // Even flip (2nd, 4th...): reverses previous flip and launches character DOWN to the floor!
+        let bottomY = (GRID_ROWS - 1) * TILE_SIZE;
+        for (let r = row + 1; r < GRID_ROWS; r++) {
+          const below = tiles[tileIndex(col, r)];
+          if (below === Tile.SOLID || below === Tile.DELAYED_SPIKE || below === Tile.GHOST_FLOOR) {
+            bottomY = r * TILE_SIZE;
+            break;
+          }
+        }
+        const startY = (row + 1) * TILE_SIZE + 2;
+        if (bottomY > startY + 8) {
+          ctx.fillStyle = 'rgba(99, 102, 241, 0.08)';
+          ctx.fillRect(col * TILE_SIZE + 10, startY, TILE_SIZE - 20, bottomY - startY);
+
+          ctx.strokeStyle = '#4f46e5';
+          ctx.lineWidth = 2.2;
+          ctx.setLineDash([6, 5]);
+          ctx.lineDashOffset = dashOffset;
+          ctx.beginPath();
+          ctx.moveTo(cx, startY);
+          ctx.lineTo(cx, bottomY - 7);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.fillStyle = '#4f46e5';
+          ctx.beginPath();
+          ctx.moveTo(cx, bottomY - 2);
+          ctx.lineTo(cx - 6, bottomY - 11);
+          ctx.lineTo(cx + 6, bottomY - 11);
+          ctx.closePath();
+          ctx.fill();
+        }
+      }
+    } else if (tile === Tile.RUNNING_EXIT) {
+      // Sprint direction arrow preview showing where the Running Door bolts (assuming player approaches from Start!)
+      let startCol = 1;
+      for (let r = 0; r < GRID_ROWS; r++) {
+        for (let c = 0; c < GRID_COLS; c++) {
+          if (tiles[tileIndex(c, r)] === Tile.START) startCol = c;
+        }
+      }
+      const awayDir = startCol <= col ? 1 : -1;
+      const overDir = -awayDir;
+      const ceiling = isDoorCeilingMounted(tiles, col, row);
+
+      let targetCol = col;
+      if (ceiling) {
+        for (const delta of [1, 2, -1, -2]) {
+          const c = col + awayDir * delta;
+          if (c >= 1 && c <= GRID_COLS - 2) {
+            const t = tiles[tileIndex(c, row)];
+            const above = tiles[tileIndex(c, row - 1)];
+            if ((t === Tile.EMPTY || t === Tile.START) && (above === Tile.SOLID || above === Tile.DELAYED_SPIKE)) {
+              targetCol = c;
+              break;
+            }
+          }
+        }
+      } else {
+        const isSafe = (c: number) => {
+          if (c < 1 || c > GRID_COLS - 2 || row + 1 >= GRID_ROWS) return false;
+          const t = tiles[tileIndex(c, row)];
+          const below = tiles[tileIndex(c, row + 1)];
+          return (
+            (t === Tile.EMPTY || t === Tile.START || t === Tile.GRAVITY_FLIP) &&
+            (below === Tile.SOLID || below === Tile.DELAYED_SPIKE)
+          );
+        };
+        for (const dist of [4, 3]) {
+          if (isSafe(col + awayDir * dist)) {
+            targetCol = col + awayDir * dist;
+            break;
+          }
+        }
+        if (targetCol === col) {
+          for (const dist of [8, 7, 6, 5, 4, 3, 2, 1]) {
+            if (isSafe(col + overDir * dist)) {
+              targetCol = col + overDir * dist;
+              break;
+            }
+          }
+        }
+      }
+
+      if (targetCol !== col) {
+        const tx = targetCol * TILE_SIZE + TILE_SIZE * 0.5;
+        const dirSign = Math.sign(tx - cx);
+        const startX = cx + dirSign * 16;
+        const endX = tx - dirSign * 10;
+        const midX = (startX + endX) * 0.5;
+        const arcLift = ceiling ? 18 : -24;
+
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 4]);
+        ctx.lineDashOffset = dashOffset;
+        ctx.beginPath();
+        ctx.moveTo(startX, cy);
+        ctx.quadraticCurveTo(midX, cy + arcLift, endX, cy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Arrowhead pointing to landing tile
+        ctx.fillStyle = '#f59e0b';
+        ctx.strokeStyle = '#78350f';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(tx - dirSign * 4, cy);
+        ctx.lineTo(tx - dirSign * 14, cy - 6);
+        ctx.lineTo(tx - dirSign * 14, cy + 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawEditorBadge(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    label: string,
+    color: string,
+  ): void {
+    ctx.save();
+    ctx.fillStyle = 'rgba(23, 18, 15, 0.88)';
+    ctx.beginPath();
+    ctx.roundRect(x + 3, y + TILE_SIZE - 18, TILE_SIZE - 6, 14, 4);
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.font = '800 9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, x + TILE_SIZE * 0.5, y + TILE_SIZE - 11);
+    ctx.restore();
+  }
+
+  private drawParticles(ctx: CanvasRenderingContext2D, renderAlpha = 1): void {
+    ctx.save();
+    for (const pt of this.particles) {
+      const alpha = Math.max(0, 1 - pt.life / pt.maxLife);
+      const px = pt.prevX + (pt.x - pt.prevX) * renderAlpha;
+      const py = pt.prevY + (pt.y - pt.prevY) * renderAlpha;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = pt.color;
+      ctx.fillRect(px - pt.size * 0.5, py - pt.size * 0.5, pt.size, pt.size);
+      if (pt.gib) {
+        ctx.strokeStyle = COLORS.ink;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(px - pt.size * 0.5, py - pt.size * 0.5, pt.size, pt.size);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawPops(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    ctx.font = '800 14px "Space Grotesk", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const pop of this.pops) {
+      const alpha = Math.max(0, 1 - Math.pow(pop.life / pop.maxLife, 2));
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = '#ffffff';
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+    }
+    ctx.restore();
+  }
+
+  private drawFailReelCaption(ctx: CanvasRenderingContext2D, caption: string): void {
+    ctx.save();
+    ctx.font = '800 13px "JetBrains Mono", monospace';
+    const textW = ctx.measureText(caption).width;
+    const pillW = Math.min(WORLD_WIDTH - 24, textW + 28);
+    const px = (WORLD_WIDTH - pillW) * 0.5;
+    const py = 12;
+
+    ctx.fillStyle = 'rgba(24, 19, 16, 0.9)';
+    ctx.strokeStyle = '#f95738';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(px, py, pillW, 30, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fef3c7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(caption, WORLD_WIDTH * 0.5, py + 15.5);
+    ctx.restore();
+  }
+
+  private drawOnboardingCue(
+    ctx: CanvasRenderingContext2D,
+    sim: Simulation,
+    cue: OnboardingCueOptions,
+    time: number,
+    camX = 0,
+  ): void {
+    const bob = Math.sin(time * 0.0055) * 3.5;
+
+    // 1. Controls badge floating above the player until first movement
+    const p = sim.player;
+    const pcx = p.x + p.w * 0.5;
+    const pTop = p.y - 16 + bob;
+    const moveText = !cue.isTouch
+      ? '← → MOVE  •  SPACE JUMP'
+      : cue.touchMode === 'onethumb'
+        ? 'TAP RIGHT JUMP • HOLD LEFT BRAKE'
+        : '◀ ▶ MOVE  •  JUMP';
+
+    ctx.save();
+    ctx.font = '800 11px "JetBrains Mono", monospace';
+    const mw = ctx.measureText(moveText).width + 20;
+    const mx = Math.max(
+      camX + TILE_SIZE + 6,
+      Math.min(camX + WORLD_WIDTH - TILE_SIZE - mw - 6, pcx - mw * 0.35),
+    );
+    const my = Math.max(TILE_SIZE + 8, pTop - 26);
+
+    ctx.fillStyle = 'rgba(24, 19, 16, 0.9)';
+    ctx.strokeStyle = '#f95738';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(mx, my, mw, 24, 7);
+    ctx.fill();
+    ctx.stroke();
+
+    // Pointer triangle down toward player
+    const tipX = Math.max(mx + 12, Math.min(mx + mw - 12, pcx));
+    ctx.fillStyle = '#f95738';
+    ctx.beginPath();
+    ctx.moveTo(tipX, my + 29);
+    ctx.lineTo(tipX - 5, my + 24);
+    ctx.lineTo(tipX + 5, my + 24);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#fef3c7';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(moveText, mx + mw * 0.5, my + 12.5);
+
+    // 2. Bouncing GOAL ↓ tag above the room's Exit door (spoiler-free, only if visible in viewport)
+    let goalCol = -1;
+    let goalRow = -1;
+    for (let r = 0; r < sim.rows; r++) {
+      for (let c = 0; c < sim.cols; c++) {
+        const t = sim.tiles[tileIndex(c, r, sim.cols)];
+        if (t === Tile.EXIT || t === Tile.RUNNING_EXIT) {
+          goalCol = c;
+          goalRow = r;
+          break;
+        }
+      }
+      if (goalCol >= 0) break;
+    }
+
+    if (goalCol >= 0) {
+      const gx = goalCol * TILE_SIZE + TILE_SIZE * 0.5;
+      if (gx >= camX && gx <= camX + WORLD_WIDTH) {
+        const gy = Math.max(TILE_SIZE + 10, goalRow * TILE_SIZE - 28 - bob);
+        const goalText = 'GOAL ↓';
+        const gw = ctx.measureText(goalText).width + 18;
+        const boxX = Math.max(
+          camX + TILE_SIZE + 6,
+          Math.min(camX + WORLD_WIDTH - TILE_SIZE - gw - 6, gx - gw * 0.5),
+        );
+
+        ctx.fillStyle = 'rgba(20, 83, 45, 0.92)';
+        ctx.strokeStyle = '#4ade80';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(boxX, gy, gw, 22, 999);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#dcfce7';
+        ctx.fillText(goalText, boxX + gw * 0.5, gy + 11.5);
+      }
+    }
+
+    ctx.restore();
+  }
+}

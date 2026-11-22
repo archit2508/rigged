@@ -1,0 +1,331 @@
+export const GRID_COLS = 14;
+export const GRID_ROWS = 9;
+export const TILE_SIZE = 48;
+export const WORLD_WIDTH = GRID_COLS * TILE_SIZE; // 672
+export const WORLD_HEIGHT = GRID_ROWS * TILE_SIZE; // 432
+
+export const FIXED_HZ = 60;
+export const FIXED_DT = 1 / FIXED_HZ;
+export const HIT_STOP_TICKS = 3; // ~45-50ms crunchy hit-stop freeze frame on death
+export const RESPAWN_TICKS = 9; // 0.15s instant respawn after hit-stop
+
+export const INPUT_LEFT = 1 << 0;
+export const INPUT_RIGHT = 1 << 1;
+export const INPUT_JUMP = 1 << 2;
+
+export const Tile = {
+  EMPTY: 0,
+  SOLID: 1,
+  START: 2,
+  EXIT: 3,
+  SPIKE: 4,
+  GHOST_FLOOR: 5,
+  RUNNING_EXIT: 6,
+  CEILING_SLAM: 7,
+  DELAYED_SPIKE: 8,
+  GRAVITY_FLIP: 9,
+  TROLL_SPRING: 10,
+  CHECKPOINT: 11,
+  POP_WALL: 12,
+  FAKE_EXIT: 13,
+  SIDE_SPIKE: 14,
+  REVERSE_CONTROLS: 15,
+} as const;
+
+export type TileType = (typeof Tile)[keyof typeof Tile];
+
+export interface TileMeta {
+  id: TileType;
+  name: string;
+  shortName: string;
+  hint: string;
+  isLieTrigger: boolean;
+  swatch: string;
+  accent: string;
+}
+
+export const TILE_PALETTE: readonly TileMeta[] = [
+  {
+    id: Tile.SOLID,
+    name: 'Solid Wall',
+    shortName: 'Wall',
+    hint: 'Normal solid stone brick',
+    isLieTrigger: false,
+    swatch: '#4c3d36',
+    accent: '#786257',
+  },
+  {
+    id: Tile.START,
+    name: 'Start',
+    shortName: 'Start',
+    hint: 'Player spawn point (1 per room)',
+    isLieTrigger: false,
+    swatch: '#f95738',
+    accent: '#fff3e2',
+  },
+  {
+    id: Tile.EXIT,
+    name: 'Exit Door',
+    shortName: 'Exit',
+    hint: 'Real glowing goal door',
+    isLieTrigger: false,
+    swatch: '#16a34a',
+    accent: '#86efac',
+  },
+  {
+    id: Tile.SPIKE,
+    name: 'Static Spike',
+    shortName: 'Spike',
+    hint: 'Visible lethal spikes (auto-attaches to floor/ceiling)',
+    isLieTrigger: false,
+    swatch: '#dc2626',
+    accent: '#e2e8f0',
+  },
+  {
+    id: Tile.GHOST_FLOOR,
+    name: 'Ghost Floor',
+    shortName: 'Ghost',
+    hint: 'LIE: Looks solid & hides spikes below — vanishes in 0.12s',
+    isLieTrigger: true,
+    swatch: '#4c3d36',
+    accent: '#38bdf8',
+  },
+  {
+    id: Tile.RUNNING_EXIT,
+    name: 'Running Door',
+    shortName: 'Run Door',
+    hint: 'LIE: Sprouts stick legs & bolts away when approached',
+    isLieTrigger: true,
+    swatch: '#16a34a',
+    accent: '#facc15',
+  },
+  {
+    id: Tile.CEILING_SLAM,
+    name: 'Ceiling Slam',
+    shortName: 'Anvil',
+    hint: 'LIE: Seamless ceiling brick that slams down violently',
+    isLieTrigger: true,
+    swatch: '#4c3d36',
+    accent: '#f97316',
+  },
+  {
+    id: Tile.DELAYED_SPIKE,
+    name: 'Delayed Spike',
+    shortName: 'Pop Spike',
+    hint: 'LIE: Floor/ceiling brick — glints & pops spikes at 0.10s',
+    isLieTrigger: true,
+    swatch: '#4c3d36',
+    accent: '#ef4444',
+  },
+  {
+    id: Tile.GRAVITY_FLIP,
+    name: 'Gravity Flip',
+    shortName: 'Grav Flip',
+    hint: 'LIE: Invisible mid-air trigger that flips gravity',
+    isLieTrigger: true,
+    swatch: '#0ea5e9',
+    accent: '#bae6fd',
+  },
+  {
+    id: Tile.TROLL_SPRING,
+    name: 'Fake Checkpoint',
+    shortName: 'Troll Flag',
+    hint: 'LIE: Friendly checkpoint flag that flings player backward',
+    isLieTrigger: true,
+    swatch: '#eab308',
+    accent: '#14b8a6',
+  },
+  {
+    id: Tile.CHECKPOINT,
+    name: 'True Checkpoint',
+    shortName: 'Checkpoint',
+    hint: 'Real checkpoint flag — saves respawn spot mid-level',
+    isLieTrigger: false,
+    swatch: '#10b981',
+    accent: '#fde047',
+  },
+  {
+    id: Tile.POP_WALL,
+    name: 'Kaizo Wall',
+    shortName: 'Pop Wall',
+    hint: 'LIE: Invisible air that snaps into a smug solid brick mid-jump',
+    isLieTrigger: true,
+    swatch: '#4c3d36',
+    accent: '#facc15',
+  },
+  {
+    id: Tile.FAKE_EXIT,
+    name: 'Fake Exit',
+    shortName: 'Fake Door',
+    hint: 'LIE: Looks like Exit — record-scratches & drops the floor!',
+    isLieTrigger: true,
+    swatch: '#16a34a',
+    accent: '#ef4444',
+  },
+  {
+    id: Tile.SIDE_SPIKE,
+    name: 'Wall Dart',
+    shortName: 'Wall Dart',
+    hint: 'LIE: Seamless wall brick that fires a horizontal spike dart',
+    isLieTrigger: true,
+    swatch: '#4c3d36',
+    accent: '#fb7185',
+  },
+  {
+    id: Tile.REVERSE_CONTROLS,
+    name: 'Control Flip',
+    shortName: 'Swap ⇄',
+    hint: 'LIE: Invisible mid-air zone that swaps Left and Right controls',
+    isLieTrigger: true,
+    swatch: '#06b6d4',
+    accent: '#cffafe',
+  },
+  {
+    id: Tile.EMPTY,
+    name: 'Eraser',
+    shortName: 'Erase',
+    hint: 'Clear tile (or right-click)',
+    isLieTrigger: false,
+    swatch: '#f4ead8',
+    accent: '#a89a8c',
+  },
+] as const;
+
+export type DeathCause =
+  | 'spike'
+  | 'delayed_spike'
+  | 'anvil'
+  | 'dart'
+  | 'crush'
+  | 'fake_exit'
+  | 'pit'
+  | 'void';
+
+export type RoomEventTrigger =
+  | { type: 'enter_zone'; minCol: number; maxCol: number; minRow?: number; maxRow?: number }
+  | { type: 'on_jump'; count?: number; minCol?: number; maxCol?: number }
+  | { type: 'after_event'; eventId: string; delayTicks: number };
+
+export type RoomEventAction =
+  | {
+      type: 'shift_rect';
+      col: number;
+      row: number;
+      w: number;
+      h: number;
+      dxCols: number;
+      dyRows?: number;
+      durationTicks: number;
+      crushPlayer?: boolean;
+      label?: string;
+    }
+  | {
+      type: 'spawn_tiles';
+      cells: ReadonlyArray<{ col: number; row: number; tile: TileType }>;
+      label?: string;
+    }
+  | {
+      type: 'erase_tiles';
+      cells: ReadonlyArray<{ col: number; row: number }>;
+      label?: string;
+    }
+  | {
+      type: 'mod_physics';
+      jumpScale?: number;
+      speedScale?: number;
+      reverseControls?: boolean;
+      durationTicks?: number;
+      label?: string;
+    }
+  | {
+      type: 'teleport_exit';
+      fromCol: number;
+      fromRow: number;
+      toCol: number;
+      toRow: number;
+      label?: string;
+    };
+
+export interface RoomEvent {
+  id: string;
+  trigger: RoomEventTrigger;
+  action: RoomEventAction;
+}
+
+export interface RoomData {
+  id: string;
+  name: string;
+  subtitle?: string;
+  code?: string;
+  cols?: number; // Default GRID_COLS (14); wide scrolling levels can be 20..64+
+  rows?: number; // Default GRID_ROWS (9)
+  tiles: TileType[]; // length (cols ?? GRID_COLS) * (rows ?? GRID_ROWS)
+  events?: readonly RoomEvent[]; // Optional Evil Director morphing-room events
+  isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
+  teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
+  isCustom?: boolean;
+  verified?: boolean;
+}
+
+export interface DeathSplat {
+  x: number;
+  y: number;
+  color: string;
+  radius: number;
+  seed: number;
+  surface?: 'floor' | 'ceiling' | 'spike' | 'anvil' | 'air';
+  cellIdx?: number; // Grid cell index for pit-layer concealment under intact Ghost Floors
+}
+
+export interface RecordedRun {
+  inputs: number[];
+  startTick?: number; // Tick offset when runner spawns (staggered Fail-Reel)
+  diedAtTick: number; // -1 if won or still running
+  wonAtTick: number; // -1 if did not win
+  deathX: number;
+  deathY: number;
+  deathCause?: DeathCause;
+  color: string;
+  label?: string;
+}
+
+export type InboxCategory = 'build' | 'challenge';
+
+export interface InboxRoomRecord {
+  code: string;
+  name: string;
+  payload: string;
+  tiles: TileType[];
+  createdAt: number;
+  totalVictims: number;
+  totalTrapped: number;
+  lastFailReel: RecordedRun[];
+  category?: InboxCategory; // Default 'build' for legacy records
+  unread?: boolean;
+  clearedByMe?: boolean;
+  myBestDeaths?: number;
+}
+
+export type SimEvent =
+  | { type: 'jump'; x: number; y: number; flipped: boolean }
+  | { type: 'land'; x: number; y: number; flipped: boolean }
+  | { type: 'death'; x: number; y: number; cause: DeathCause; killerCol?: number; killerRow?: number }
+  | { type: 'win'; x: number; y: number; ticks: number }
+  | { type: 'ghost_shake'; col: number; row: number }
+  | { type: 'ghost_vanish'; col: number; row: number }
+  | { type: 'door_scurry'; fromX: number; fromY: number; toX: number; toY: number }
+  | { type: 'anvil_drop'; x: number; y: number }
+  | { type: 'anvil_bonk'; x: number; y: number }
+  | { type: 'spike_glint'; col: number; row: number }
+  | { type: 'spike_pop'; col: number; row: number }
+  | { type: 'gravity_flip'; x: number; y: number; toInverted: boolean }
+  | { type: 'spring_boing'; x: number; y: number; dir: number }
+  | { type: 'checkpoint'; col: number; row: number; x: number; y: number }
+  | { type: 'pop_wall'; col: number; row: number; x: number; y: number }
+  | { type: 'fake_exit_tease'; x: number; y: number }
+  | { type: 'fake_exit_betray'; col: number; row: number; x: number; y: number }
+  | { type: 'dart_glint'; col: number; row: number }
+  | { type: 'dart_fire'; x: number; y: number; dir: 1 | -1 }
+  | { type: 'controls_flip'; x: number; y: number; reversed: boolean }
+  | { type: 'director_shift'; x: number; y: number; label?: string }
+  | { type: 'physics_mod'; x: number; y: number; label: string };

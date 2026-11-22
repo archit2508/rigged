@@ -1,0 +1,368 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { Simulation, tileIndex } from '../src/engine/simulation.ts';
+import {
+  INPUT_JUMP,
+  INPUT_LEFT,
+  INPUT_RIGHT,
+  TILE_SIZE,
+  Tile,
+  type RoomData,
+} from '../src/engine/types.ts';
+import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
+import { decodeRoomPayload, encodeRoomPayload } from '../src/levels/codec.ts';
+
+function makeWideRoom(id: string, rows: readonly string[], events?: RoomData['events']): RoomData {
+  return {
+    id,
+    name: id,
+    cols: rows[0].length,
+    rows: rows.length,
+    tiles: parseAsciiRoom(rows),
+    events,
+  };
+}
+
+describe('Phase A — Wide Scrolling World & True Checkpoints CUJs', () => {
+  it('simulates a wide 28-col level cleanly, activates a True Checkpoint, and respawns at it on retry', () => {
+    const room = makeWideRoom('wide-cp', [
+      '############################',
+      '#..........................#',
+      '#..........................#',
+      '#..........................#',
+      '#..........................#',
+      '#..........................#',
+      '#S..........C.............E#',
+      '############################',
+      '############################',
+    ]);
+
+    const sim = new Simulation(room);
+    assert.equal(sim.cols, 28);
+    assert.equal(sim.worldWidth, 28 * TILE_SIZE);
+
+    let hitCheckpoint = false;
+    for (let t = 0; t < 240 && !hitCheckpoint; t++) {
+      const evs = sim.step(INPUT_RIGHT);
+      if (evs.some((e) => e.type === 'checkpoint')) {
+        hitCheckpoint = true;
+      }
+    }
+    assert.ok(hitCheckpoint, 'Player must trigger True Checkpoint walking past col 12');
+    assert.deepEqual(sim.activeCheckpoint, { col: 12, row: 6 });
+
+    // Respawn using saved checkpointSpawn & activatedCheckpoints -> starts at col 12 & wins faster!
+    const respawnSim = new Simulation(room, {
+      checkpointSpawn: sim.activeCheckpoint,
+      activatedCheckpoints: new Set(['12,6']),
+    });
+    assert.ok(
+      respawnSim.player.x >= 12 * TILE_SIZE && respawnSim.player.x < 13 * TILE_SIZE,
+      'Respawned player must start at the saved checkpoint column',
+    );
+    assert.equal(respawnSim.checkpoints[0].activated, true, 'Previously activated checkpoint stays raised');
+
+    for (let t = 0; t < 260 && respawnSim.status === 'playing'; t++) {
+      respawnSim.step(INPUT_RIGHT);
+    }
+    assert.equal(respawnSim.status, 'won', 'Player must reach Exit at col 26 from mid-level checkpoint');
+  });
+});
+
+describe('Phase A — 4 New Lie Tiles (Pop Wall, Fake Exit, Wall Dart, Control Flip) CUJs', () => {
+  it('Kaizo Pop-Up Wall stays invisible air until approached/jumped near, then snaps solid', () => {
+    const room = makeWideRoom('kaizo-test', [
+      '##############',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#.....P......#',
+      '#............#',
+      '#S..........E#',
+      '##############',
+      '##############',
+    ]);
+    const sim = new Simulation(room);
+    assert.equal(sim.isCellSolid(6, 4), false, 'Pop Wall must start non-solid invisible air');
+
+    let popped = false;
+    for (let t = 0; t < 90; t++) {
+      const mask = t >= 26 && t <= 42 ? INPUT_RIGHT | INPUT_JUMP : INPUT_RIGHT;
+      const evs = sim.step(mask);
+      if (evs.some((e) => e.type === 'pop_wall')) popped = true;
+    }
+    assert.ok(popped, 'Jumping under Pop Wall must snap it into a solid Kaizo brick');
+    assert.equal(sim.isCellSolid(6, 4), true, 'Popped Kaizo Wall must block collisions');
+  });
+
+  it('Fake Exit teases for 9 ticks, then record-scratch betrays and drops the floor underneath', () => {
+    const room = makeWideRoom('fake-exit-test', [
+      '##############',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#S....F.....E#',
+      '##############',
+      '######^#######',
+    ]);
+    const sim = new Simulation(room);
+    let teased = false;
+    let betrayed = false;
+    for (let t = 0; t < 120 && sim.status === 'playing'; t++) {
+      const evs = sim.step(t < 60 ? INPUT_RIGHT : 0);
+      if (evs.some((e) => e.type === 'fake_exit_tease')) teased = true;
+      if (evs.some((e) => e.type === 'fake_exit_betray')) betrayed = true;
+    }
+    assert.ok(teased, 'Touching Fake Exit must emit fake_exit_tease');
+    assert.ok(betrayed, 'After tease window, Fake Exit must betray player');
+    assert.equal(
+      sim.tiles[tileIndex(6, 7, 14)],
+      Tile.EMPTY,
+      'Fake Exit betrayal must drop the solid floor directly beneath it',
+    );
+    assert.equal(sim.status, 'dead', 'Lingering at Fake Exit must kill the player');
+  });
+
+  it('Wall Dart glints, fires continuously at a steady rate, and kills a standing runner', () => {
+    const room = makeWideRoom('wall-dart-test', [
+      '##############',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#S..........B#',
+      '##############',
+      '##############',
+    ]);
+    // 1. Standing player gets killed by Dart #1
+    const sim = new Simulation(room);
+    let fired = false;
+    for (let t = 0; t < 120 && sim.status === 'playing'; t++) {
+      const evs = sim.step(t < 4 ? INPUT_RIGHT : 0);
+      if (evs.some((e) => e.type === 'dart_fire')) fired = true;
+    }
+    assert.ok(fired, 'Wall Dart must fire horizontally when player is in the same row');
+    assert.equal(sim.status, 'dead');
+    assert.equal(sim.player.deathCause, 'dart');
+
+    // 2. Dodging Dart #1 confirms the Wall Dart keeps firing repeatedly on cooldown!
+    const repeatSim = new Simulation(room);
+    let fireCount = 0;
+    for (let t = 0; t < 220 && repeatSim.status === 'playing'; t++) {
+      const dartNear = repeatSim.darts.some(
+        (d) => d.active && d.x > repeatSim.player.x && d.x - repeatSim.player.x < TILE_SIZE * 2.1,
+      );
+      const mask = t < 4 ? INPUT_RIGHT : dartNear ? INPUT_JUMP : 0;
+      const evs = repeatSim.step(mask);
+      if (evs.some((e) => e.type === 'dart_fire')) fireCount++;
+    }
+    assert.ok(fireCount >= 2, `Wall Dart must fire continuously (fired ${fireCount} times)`);
+  });
+
+  it('Control Flip zone flips ONCE while standing inside and only re-flips after leaving and re-entering', () => {
+    const room = makeWideRoom('reverse-test', [
+      '##############',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#............#',
+      '#S..X.......E#',
+      '##############',
+      '##############',
+    ]);
+    const sim = new Simulation(room);
+    let flipCount = 0;
+    for (let t = 0; t < 60 && flipCount === 0; t++) {
+      const evs = sim.step(INPUT_RIGHT);
+      if (evs.some((e) => e.type === 'controls_flip')) flipCount++;
+    }
+    assert.equal(flipCount, 1);
+    assert.equal(sim.player.controlsReversed, true, 'Control Flip zone must invert controls on entry');
+
+    // Standing STILL inside the flip zone for 120 ticks (2 full seconds) must NEVER re-flip!
+    for (let t = 0; t < 120; t++) {
+      const evs = sim.step(0);
+      if (evs.some((e) => e.type === 'controls_flip')) flipCount++;
+    }
+    assert.equal(flipCount, 1, 'Standing on Control Flip tile must NOT spam re-flips');
+    assert.equal(sim.player.controlsReversed, true);
+
+    // Move away (holding LEFT while reversed moves player RIGHT off the zone)
+    const xBeforeLeave = sim.player.x;
+    for (let t = 0; t < 25; t++) {
+      sim.step(INPUT_LEFT);
+    }
+    assert.ok(sim.player.x > xBeforeLeave, 'Holding LEFT while reversed must move player RIGHT');
+
+    // Walk back onto the zone (holding RIGHT while reversed moves player LEFT back onto col 4)
+    for (let t = 0; t < 40 && flipCount === 1; t++) {
+      const evs = sim.step(INPUT_RIGHT);
+      if (evs.some((e) => e.type === 'controls_flip')) flipCount++;
+    }
+    assert.equal(flipCount, 2, 'Re-entering Control Flip after moving away must flip back to normal');
+    assert.equal(sim.player.controlsReversed, false);
+  });
+
+  it('round-trips all 5 new tiles (nibbles 11..15) cleanly through Base64URL codec', () => {
+    const tiles = parseAsciiRoom([
+      '##############',
+      '#............#',
+      '#............#',
+      '#....P.......#',
+      '#............#',
+      '#............#',
+      '#S.C.X..F..EB#',
+      '##############',
+      '##############',
+    ]);
+    const payload = encodeRoomPayload(tiles, 'All New Traps');
+    const decoded = decodeRoomPayload(payload);
+    assert.ok(decoded);
+    assert.deepEqual(decoded.tiles, tiles);
+  });
+});
+
+describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall Crush) CUJs', () => {
+  it('shift_rect smoothly slides a floor chunk away on jump (Widening Pit) with 100% determinism', () => {
+    const room = makeWideRoom(
+      'widening-pit-test',
+      [
+        '####################',
+        '#..................#',
+        '#..................#',
+        '#..................#',
+        '#..................#',
+        '#..................#',
+        '#S................E#',
+        '#####..#############',
+        '#####^^^^^^#########',
+      ],
+      [
+        {
+          id: 'widen-gap',
+          trigger: { type: 'on_jump', minCol: 3, maxCol: 5 },
+          action: {
+            type: 'shift_rect',
+            col: 7,
+            row: 7,
+            w: 4,
+            h: 1,
+            dxCols: 3,
+            durationTicks: 18,
+            label: 'WIDE GAP!',
+          },
+        },
+      ],
+    );
+
+    const run = () => {
+      const s = new Simulation(room);
+      let shifted = false;
+      for (let t = 0; t < 120 && s.status === 'playing'; t++) {
+        const mask = t >= 30 && t <= 44 ? INPUT_RIGHT | INPUT_JUMP : INPUT_RIGHT;
+        const evs = s.step(mask);
+        if (evs.some((e) => e.type === 'director_shift')) shifted = true;
+      }
+      return { shifted, status: s.status, x: s.player.x, chunks: s.movingChunks.length };
+    };
+
+    const r1 = run();
+    const r2 = run();
+    assert.deepEqual(r1, r2, 'Evil Director events must replay with 100% determinism');
+    assert.equal(r1.shifted, true, 'Jumping in trigger zone must fire shift_rect');
+    assert.equal(r1.chunks, 1, 'shift_rect must spawn a moving floor chunk');
+  });
+
+  it('mod_physics Moon Boots doubles jump velocity and launches player into ceiling spikes', () => {
+    const room = makeWideRoom(
+      'moon-boots-test',
+      [
+        '##############',
+        '#....^^^^....#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S..........E#',
+        '##############',
+        '##############',
+      ],
+      [
+        {
+          id: 'moon',
+          trigger: { type: 'enter_zone', minCol: 3, maxCol: 5 },
+          action: {
+            type: 'mod_physics',
+            jumpScale: 1.75,
+            label: 'MOON BOOTS!',
+          },
+        },
+      ],
+    );
+
+    const sim = new Simulation(room);
+    for (let t = 0; t < 100 && sim.status === 'playing'; t++) {
+      const mask = t >= 34 ? INPUT_RIGHT | INPUT_JUMP : INPUT_RIGHT;
+      sim.step(mask);
+    }
+    assert.equal(sim.player.jumpScale, 1.75);
+    assert.equal(sim.status, 'dead', 'Super-jump should launch player straight into ceiling spikes');
+    assert.equal(sim.player.deathCause, 'spike');
+  });
+
+  it('shift_rect with crushPlayer squishes player against a spawned barrier wall', () => {
+    const room = makeWideRoom(
+      'wall-crush-test',
+      [
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '##...........#',
+        '##...........#',
+        '##..S.......E#',
+        '##############',
+        '##############',
+      ],
+      [
+        {
+          id: 'spawn-blocker',
+          trigger: { type: 'enter_zone', minCol: 4, maxCol: 7 },
+          action: {
+            type: 'spawn_tiles',
+            cells: [
+              { col: 7, row: 4, tile: Tile.SOLID },
+              { col: 7, row: 5, tile: Tile.SOLID },
+              { col: 7, row: 6, tile: Tile.SOLID },
+            ],
+          },
+        },
+        {
+          id: 'crush-wall',
+          trigger: { type: 'after_event', eventId: 'spawn-blocker', delayTicks: 2 },
+          action: {
+            type: 'shift_rect',
+            col: 1,
+            row: 4,
+            w: 1,
+            h: 3,
+            dxCols: 6,
+            durationTicks: 30,
+            crushPlayer: true,
+          },
+        },
+      ],
+    );
+
+    const sim = new Simulation(room);
+    for (let t = 0; t < 80 && sim.status === 'playing'; t++) {
+      sim.step(t < 8 ? INPUT_RIGHT : 0);
+    }
+    assert.equal(sim.status, 'dead');
+    assert.equal(sim.player.deathCause, 'crush');
+  });
+});
