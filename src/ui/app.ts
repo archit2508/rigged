@@ -45,6 +45,7 @@ import {
   renderRageScorecardPng,
   type ScorecardData,
 } from './scorecard.ts';
+import { resolveLevelCardArtSrc } from './levelArt.ts';
 import { getPlatformBridge, isNativeAndroidPlatform } from '../platform/bridge.ts';
 import { formatAuthError } from '../services/authErrors.ts';
 import { getBackendServices } from '../services/localAdapter.ts';
@@ -177,6 +178,9 @@ export class RiggedApp {
   private pendingLayoutIndex = 0;
   private levelsOpen = false;
   private activeChapterSlug = 'bootcamp';
+  private thumbOffscreenCanvas: HTMLCanvasElement | null = null;
+  private thumbOffscreenRenderer: GameRenderer | null = null;
+  private thumbCache = new Map<string, HTMLCanvasElement>();
   private communityOpen = false;
   private communitySort: CommunitySort = 'featured';
   private communityRooms: CommunityRoomSummary[] = [];
@@ -409,7 +413,11 @@ export class RiggedApp {
     this.sim = new Simulation(this.activeRoom);
 
     this.contentStore.subscribe(() => {
+      this.thumbCache.clear();
       this.renderLayoutPickerOptions();
+      if (this.levelsOpen) {
+        this.renderLevelsModal();
+      }
       if (this.mode === 'splash') {
         this.syncSplashUI();
       }
@@ -2771,58 +2779,74 @@ export class RiggedApp {
   private drawLevelCardThumb(canvas: HTMLCanvasElement, room: RoomData): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const s = 12;
-    const roomCols = room.cols ?? GRID_COLS;
-    ctx.fillStyle = '#f3e9d7';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    // Draw opening 14x9 window with ALL Lie Triggers disguised (zero spoilers!)
-    for (let r = 0; r < GRID_ROWS; r++) {
-      for (let c = 0; c < GRID_COLS; c++) {
-        const t = c < roomCols ? room.tiles[tileIndex(c, r, roomCols)] : Tile.SOLID;
-        const x = c * s;
-        const y = r * s;
-        if (
-          t === Tile.SOLID ||
-          t === Tile.GHOST_FLOOR ||
-          t === Tile.CEILING_SLAM ||
-          t === Tile.DELAYED_SPIKE ||
-          t === Tile.SIDE_SPIKE
-        ) {
-          ctx.fillStyle = '#4a3b34';
-          ctx.fillRect(x, y, s, s);
-          ctx.strokeStyle = '#352a25';
-          ctx.lineWidth = 0.6;
-          ctx.strokeRect(x + 0.3, y + 0.3, s - 0.6, s - 0.6);
-        } else if (t === Tile.START) {
-          ctx.fillStyle = '#f95738';
-          ctx.fillRect(x + 2, y + 2, s - 4, s - 2);
-        } else if (t === Tile.EXIT || t === Tile.RUNNING_EXIT || t === Tile.FAKE_EXIT) {
-          ctx.fillStyle = '#16a34a';
-          ctx.fillRect(x + 2, y + 1, s - 4, s - 1);
-        } else if (t === Tile.CHECKPOINT || t === Tile.TROLL_SPRING) {
-          ctx.fillStyle = '#14b8a6';
-          ctx.fillRect(x + 4, y + 2, 5, 5);
-          ctx.fillStyle = '#eab308';
-          ctx.fillRect(x + 2, y + s - 3, s - 4, 3);
-        } else if (t === Tile.SPIKE) {
-          // Hide spikes beneath an intact Ghost Floor in row above!
-          const above = r > 0 && c < roomCols ? room.tiles[tileIndex(c, r - 1, roomCols)] : Tile.EMPTY;
-          if (above === Tile.GHOST_FLOOR) {
-            ctx.fillStyle = '#4a3b34';
-            ctx.fillRect(x, y, s, s);
-          } else {
-            ctx.fillStyle = '#dc2626';
-            ctx.beginPath();
-            ctx.moveTo(x + 1, y + s);
-            ctx.lineTo(x + s * 0.5, y + 3);
-            ctx.lineTo(x + s - 1, y + s);
-            ctx.closePath();
-            ctx.fill();
-          }
-        }
+    const thumbW = canvas.width;
+    const thumbH = canvas.height;
+    const cacheKey = `${room.id}:${room.tiles.length}:${thumbW}x${thumbH}`;
+    let cached = this.thumbCache.get(cacheKey);
+
+    if (!cached) {
+      if (!this.thumbOffscreenCanvas || !this.thumbOffscreenRenderer) {
+        this.thumbOffscreenCanvas = document.createElement('canvas');
+        this.thumbOffscreenRenderer = new GameRenderer(this.thumbOffscreenCanvas);
       }
+
+      const sim = new Simulation(room);
+      this.thumbOffscreenRenderer.clearEffects();
+      this.thumbOffscreenRenderer.snapCamera(sim);
+      this.thumbOffscreenRenderer.render({
+        mode: 'play',
+        sim,
+        ghosts: [],
+        splats: [],
+        xrayActive: false,
+        paused: true,
+        renderAlpha: 1,
+        onboardingCue: null,
+        frameTime: 0,
+      });
+
+      cached = document.createElement('canvas');
+      cached.width = thumbW;
+      cached.height = thumbH;
+      const cctx = cached.getContext('2d');
+      if (cctx) {
+        cctx.imageSmoothingEnabled = true;
+        cctx.imageSmoothingQuality = 'high';
+        cctx.drawImage(this.thumbOffscreenCanvas, 0, 0, thumbW, thumbH);
+
+        // Subtle right-edge depth fade on wide scrolling stages to signal continuation
+        if ((room.cols ?? GRID_COLS) > GRID_COLS) {
+          const fadeW = Math.round(thumbW * 0.14);
+          const grad = cctx.createLinearGradient(thumbW - fadeW, 0, thumbW, 0);
+          grad.addColorStop(0, 'rgba(29, 23, 20, 0)');
+          grad.addColorStop(1, 'rgba(29, 23, 20, 0.34)');
+          cctx.fillStyle = grad;
+          cctx.fillRect(thumbW - fadeW, 0, fadeW, thumbH);
+        }
+
+        // Crisp subtle inner edge vignette for a polished studio-screenshot finish
+        const vig = cctx.createRadialGradient(
+          thumbW * 0.5,
+          thumbH * 0.5,
+          thumbW * 0.34,
+          thumbW * 0.5,
+          thumbH * 0.5,
+          thumbW * 0.72,
+        );
+        vig.addColorStop(0, 'rgba(29, 23, 20, 0)');
+        vig.addColorStop(1, 'rgba(29, 23, 20, 0.14)');
+        cctx.fillStyle = vig;
+        cctx.fillRect(0, 0, thumbW, thumbH);
+      }
+
+      this.thumbCache.set(cacheKey, cached);
     }
+
+    ctx.clearRect(0, 0, thumbW, thumbH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(cached, 0, 0, thumbW, thumbH);
   }
 
   private renderLevelsModal(): void {
@@ -2891,12 +2915,34 @@ export class RiggedApp {
       const thumbWrap = document.createElement('div');
       thumbWrap.className = 'level-thumb-wrap';
 
-      const canvas = document.createElement('canvas');
-      canvas.width = GRID_COLS * 12;
-      canvas.height = GRID_ROWS * 12;
-      canvas.className = 'level-thumb-canvas';
-      this.drawLevelCardThumb(canvas, room);
-      thumbWrap.appendChild(canvas);
+      const appendFallbackCanvas = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = GRID_COLS * 36;
+        canvas.height = GRID_ROWS * 36;
+        canvas.className = 'level-thumb-canvas';
+        this.drawLevelCardThumb(canvas, room);
+        thumbWrap.prepend(canvas);
+      };
+
+      const artSrc = resolveLevelCardArtSrc(room);
+      if (artSrc) {
+        const img = document.createElement('img');
+        img.className = 'level-thumb-img';
+        img.src = artSrc;
+        img.alt = room.subtitle ? `${room.name} — ${room.subtitle}` : room.name;
+        img.decoding = 'async';
+        img.addEventListener(
+          'error',
+          () => {
+            img.remove();
+            appendFallbackCanvas();
+          },
+          { once: true },
+        );
+        thumbWrap.appendChild(img);
+      } else {
+        appendFallbackCanvas();
+      }
 
       if (locked) {
         const veil = document.createElement('div');
@@ -4273,11 +4319,10 @@ export class RiggedApp {
             <div>
               <div class="inbox-name">${newPill}${this.escapeHtml(rec.name)} <span class="code-pill small">#${rec.code}</span></div>
               <div class="inbox-stats">
-                ${
-                  rec.totalVictims > 0
-                    ? `CLEAR RATE: <strong>${clearRate}%</strong> • <strong>${rec.totalTrapped}/${rec.totalVictims}</strong> VICTIMS TRAPPED 💀`
-                    : 'Verified • No victims run yet'
-                }
+                ${rec.totalVictims > 0
+            ? `CLEAR RATE: <strong>${clearRate}%</strong> • <strong>${rec.totalTrapped}/${rec.totalVictims}</strong> VICTIMS TRAPPED 💀`
+            : 'Verified • No victims run yet'
+          }
               </div>
             </div>
             <button class="icon-btn mini danger-icon" data-action="delete" title="Delete build">✕</button>
@@ -5347,11 +5392,11 @@ export class RiggedApp {
 
     const ghosts: GhostRenderFrame[] = this.showGhosts
       ? this.ghostSims.map((gSim, idx) => ({
-          player: gSim.player,
-          color: this.failedRuns[idx]?.color ?? GHOST_COLORS[idx % GHOST_COLORS.length],
-          alpha: 0.42,
-          showDeadMarker: !gSim.player.alive,
-        }))
+        player: gSim.player,
+        color: this.failedRuns[idx]?.color ?? GHOST_COLORS[idx % GHOST_COLORS.length],
+        alpha: 0.42,
+        showDeadMarker: !gSim.player.alive,
+      }))
       : [];
 
     const hitStopFrame =
@@ -5379,15 +5424,15 @@ export class RiggedApp {
       paused: bgPaused,
       renderAlpha:
         bgPaused ||
-        this.hitStopCountdown > 0 ||
-        this.respawnCountdown > 0 ||
-        this.winDelayCountdown > 0
+          this.hitStopCountdown > 0 ||
+          this.respawnCountdown > 0 ||
+          this.winDelayCountdown > 0
           ? 1
           : renderAlpha,
       onboardingCue: showDiegeticCue
         ? {
-            isTouch: this.isTouchDockActive(),
-          }
+          isTouch: this.isTouchDockActive(),
+        }
         : null,
       frameTime: now,
     });

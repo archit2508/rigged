@@ -2,6 +2,7 @@ import type {
   DeathCause,
   InboxRoomRecord,
   RoomData,
+  RoomEvent,
   TileType,
 } from '../engine/types.ts';
 import type { BuilderStarterTemplate } from '../levels/bootcamp.ts';
@@ -19,7 +20,15 @@ export interface SerializedOfficialRoom {
   id: string;
   name: string;
   subtitle?: string;
-  payloadV2: string;
+  payloadV2?: string;
+  asciiRows?: string[];
+  cols?: number;
+  rows?: number;
+  events?: RoomEvent[];
+  isFreeTeaser?: boolean;
+  teaserClearRate?: string;
+  cardArtSvg?: string;
+  cardArtUrl?: string;
 }
 
 export interface SerializedLevelPack {

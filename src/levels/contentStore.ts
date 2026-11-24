@@ -1,8 +1,9 @@
 import { getPlatformBridge } from '../platform/bridge.ts';
-import type { RoomData } from '../engine/types.ts';
+import { GRID_COLS, GRID_ROWS, type RoomData, type TileType } from '../engine/types.ts';
 import {
   BOOTCAMP_ROOMS,
   BUILDER_STARTERS,
+  parseAsciiRoom,
   type BuilderStarterTemplate,
 } from './bootcamp.ts';
 import { OFFICIAL_CHAPTERS } from './chapters.ts';
@@ -68,13 +69,46 @@ export function resolveContentSnapshot(snapshot: RemoteContentSnapshot): Resolve
     if (!rawPack || typeof rawPack.slug !== 'string' || !Array.isArray(rawPack.rooms)) continue;
     const rooms: RoomData[] = [];
     for (const rawRoom of rawPack.rooms) {
-      const decoded = decodeRoomPayload(rawRoom.payloadV2);
-      if (!decoded) continue;
+      let tiles: TileType[] | null = null;
+      let cols = GRID_COLS;
+      let rows = GRID_ROWS;
+      let fallbackId = '';
+      let fallbackName = '';
+
+      if (
+        Array.isArray(rawRoom.asciiRows) &&
+        rawRoom.asciiRows.length === GRID_ROWS &&
+        typeof rawRoom.asciiRows[0] === 'string' &&
+        rawRoom.asciiRows[0].length >= GRID_COLS &&
+        rawRoom.asciiRows.every((row) => typeof row === 'string' && row.length === rawRoom.asciiRows![0].length)
+      ) {
+        tiles = parseAsciiRoom(rawRoom.asciiRows);
+        cols = rawRoom.asciiRows[0].length;
+        rows = GRID_ROWS;
+      } else if (typeof rawRoom.payloadV2 === 'string') {
+        const decoded = decodeRoomPayload(rawRoom.payloadV2);
+        if (decoded) {
+          tiles = decoded.tiles;
+          cols = decoded.cols ?? GRID_COLS;
+          rows = decoded.rows ?? GRID_ROWS;
+          fallbackId = decoded.id;
+          fallbackName = decoded.name;
+        }
+      }
+
+      if (!tiles) continue;
       rooms.push({
-        id: rawRoom.id || decoded.id,
-        name: rawRoom.name || decoded.name,
+        id: rawRoom.id || fallbackId,
+        name: rawRoom.name || fallbackName,
         subtitle: rawRoom.subtitle,
-        tiles: decoded.tiles,
+        cols,
+        rows,
+        tiles,
+        events: Array.isArray(rawRoom.events) ? rawRoom.events : undefined,
+        isFreeTeaser: rawRoom.isFreeTeaser === true ? true : undefined,
+        teaserClearRate: typeof rawRoom.teaserClearRate === 'string' ? rawRoom.teaserClearRate : undefined,
+        cardArtSvg: typeof rawRoom.cardArtSvg === 'string' ? rawRoom.cardArtSvg : undefined,
+        cardArtUrl: typeof rawRoom.cardArtUrl === 'string' ? rawRoom.cardArtUrl : undefined,
         isCustom: false,
         verified: true,
       });

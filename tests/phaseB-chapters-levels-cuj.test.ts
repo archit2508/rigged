@@ -14,6 +14,8 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
+import { resolveContentSnapshot } from '../src/levels/contentStore.ts';
+import { getLevelCardSvg, resolveLevelCardArtSrc, svgToSafeDataUri } from '../src/ui/levelArt.ts';
 import { setPlatformBridge, type PlatformBridge } from '../src/platform/bridge.ts';
 import {
   hasSharedViralChallenge,
@@ -315,5 +317,81 @@ describe('Phase B — Mastery Stats, Pro Entitlement & LEVELS UI Contract Guards
     assert.ok(appTs.includes('id="btn-pro-teaser"'), 'Pro modal must link to Level 19 free teaser');
     assert.ok(appTs.includes('this.levelsOpen ||') && appTs.includes('this.proModalOpen ||'), 'Levels & Pro modals must pause background animation');
     assert.ok(styleCss.includes('top: max(26px, calc(env(safe-area-inset-top, 0px) + 12px));'), 'Home top-right stack must stay safely below status bar in mobile landscape');
+  });
+
+  it('supports Hybrid OTA level card art (DB SVG/URL -> bundled 24-card art -> GameRenderer fallback) & wide OTA chapters', () => {
+    const allRooms = OFFICIAL_CHAPTERS.flatMap((p) => p.rooms);
+    assert.equal(allRooms.length, 24);
+
+    // Every bundled launch level has crisp sandboxed SVG card art; unknown future IDs return null for Tier-3 fallback
+    for (const room of allRooms) {
+      const svg = getLevelCardSvg(room.id);
+      assert.ok(svg && svg.startsWith('<svg') && svg.endsWith('</svg>'), `Missing bundled card art for ${room.id}`);
+      const uri = resolveLevelCardArtSrc(room);
+      assert.ok(uri && uri.startsWith('data:image/svg+xml;charset=utf-8,'), `Invalid data URI for ${room.id}`);
+    }
+    assert.equal(getLevelCardSvg('ch5-1'), null);
+    assert.equal(resolveLevelCardArtSrc({ id: 'ch5-1' }), null);
+
+    // Security: rejects script-bearing SVG payloads cleanly
+    assert.equal(svgToSafeDataUri('<svg><script>alert(1)</script></svg>'), null);
+    assert.equal(svgToSafeDataUri('<svg onload="alert(1)"></svg>'), null);
+
+    // Tier 1 DB override takes precedence over bundled art (SVG & HTTPS URL)
+    const customSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 180"><rect width="280" height="180"/></svg>';
+    const overrideSvgUri = resolveLevelCardArtSrc({ id: 'bootcamp-1', cardArtSvg: customSvg });
+    assert.ok(overrideSvgUri?.includes(encodeURIComponent('<rect width="280" height="180"/>')));
+    assert.equal(
+      resolveLevelCardArtSrc({ id: 'ch5-1', cardArtUrl: 'https://playrigged.web.app/art/ch5-1.png' }),
+      'https://playrigged.web.app/art/ch5-1.png',
+    );
+
+    // Wide OTA Chapter 5 pushed purely via Firestore asciiRows + events + cardArtSvg decodes cleanly
+    const ota = resolveContentSnapshot({
+      packsVersion: 99,
+      packs: [
+        {
+          slug: 'chapter-5-ota',
+          title: 'Overtime',
+          tier: 'pro',
+          version: 99,
+          isActive: true,
+          sortOrder: 4,
+          rooms: [
+            {
+              id: 'ch5-1',
+              name: 'LEVEL 25',
+              subtitle: 'Fresh from Firestore.',
+              asciiRows: [
+                '####################',
+                '#..................#',
+                '#..................#',
+                '#..................#',
+                '#..................#',
+                '#..................#',
+                '#S.......C.......E.#',
+                '####################',
+                '####################',
+              ],
+              events: [
+                {
+                  id: 'ch5-1-ev',
+                  trigger: { type: 'player_x_gte', col: 5 },
+                  action: { type: 'mod_physics', speedScale: 1.4, durationTicks: 120 },
+                },
+              ],
+              cardArtSvg: customSvg,
+            },
+          ],
+        },
+      ],
+      builderStarters: [],
+      updatedAt: Date.now(),
+    });
+    assert.ok(ota);
+    assert.equal(ota.packs[0].rooms[0].cols, 20);
+    assert.equal(ota.packs[0].rooms[0].events?.length, 1);
+    assert.equal(ota.packs[0].rooms[0].cardArtSvg, customSvg);
+    assert.ok(resolveLevelCardArtSrc(ota.packs[0].rooms[0])?.startsWith('data:image/svg+xml'));
   });
 });

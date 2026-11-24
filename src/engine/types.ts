@@ -263,6 +263,8 @@ export interface RoomData {
   events?: readonly RoomEvent[]; // Optional Evil Director morphing-room events
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
+  cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
+  cardArtUrl?: string; // Optional OTA database HTTPS image URL for card art
   isCustom?: boolean;
   verified?: boolean;
 }
