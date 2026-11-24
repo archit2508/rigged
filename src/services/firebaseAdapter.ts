@@ -430,7 +430,10 @@ class FirebaseRoomRepository implements RoomRepository {
           payload: d.payloadV2,
           tiles: decoded.tiles,
           category: 'build',
-          unread: existing ? Boolean(existing.unread) : false,
+          unread:
+            existing && (existing.category ?? 'build') === 'build'
+              ? Boolean(existing.unread)
+              : false,
         });
       });
       return loadInboxRooms();

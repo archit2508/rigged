@@ -96,6 +96,14 @@ export function upsertInboxRoom(params: {
   return updated;
 }
 
+export function isOwnPublishedRoom(code?: string): boolean {
+  if (!code) return false;
+  const clean = code.replace(/^#/, '').toUpperCase();
+  return loadInboxRooms().some(
+    (r) => r.code.toUpperCase() === clean && (r.category ?? 'build') === 'build',
+  );
+}
+
 export function recordIncomingChallenge(
   room: RoomData,
   payload: string,

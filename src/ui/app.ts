@@ -55,6 +55,7 @@ import {
   getUnreadInboxCount,
   isCommunityRoomCleared,
   isDailyRoomCleared,
+  isOwnPublishedRoom,
   isProPackUnlocked,
   loadAllLevelStats,
   loadInboxRooms,
@@ -102,6 +103,7 @@ export class RiggedApp {
   private activeRoom: RoomData;
   private isChallengeUrlRoom = false;
   private pendingChallengeRoom: RoomData | null = null;
+  private pendingChallengeIsOwnBuild = false;
 
   private sim: Simulation;
   private currentInputs: number[] = [];
@@ -311,7 +313,6 @@ export class RiggedApp {
     levelClearPill: HTMLElement;
     levelClearPillText: HTMLElement;
     btnShareLevelClear: HTMLButtonElement;
-    btnPublishScorecard: HTMLButtonElement;
     btnBootcampScorecard: HTMLButtonElement;
     scorecardModal: HTMLElement;
     scorecardPreviewImg: HTMLImageElement;
@@ -431,8 +432,12 @@ export class RiggedApp {
     const urlRoom = this.tryLoadRoomFromUrl();
     const urlLevelId = urlRoom ? null : this.tryLoadLevelIdFromUrl();
     if (urlRoom) {
+      const ownBuild = isOwnPublishedRoom(urlRoom.code);
       this.pendingChallengeRoom = urlRoom;
-      recordIncomingChallenge(urlRoom, encodeRoomPayload(urlRoom.tiles, urlRoom.name), true);
+      this.pendingChallengeIsOwnBuild = ownBuild;
+      if (!ownBuild) {
+        recordIncomingChallenge(urlRoom, encodeRoomPayload(urlRoom.tiles, urlRoom.name), true);
+      }
     }
 
     this.updateInboxBadge();
@@ -475,6 +480,9 @@ export class RiggedApp {
       const cleared = await services.progress.syncAll();
       this.clearedBootcampIds = cleared;
       await services.rooms.listMyPublishedRooms();
+      if (this.pendingChallengeRoom && isOwnPublishedRoom(this.pendingChallengeRoom.code)) {
+        this.pendingChallengeIsOwnBuild = true;
+      }
       this.updateInboxBadge();
       if (this.mode === 'splash') {
         this.syncSplashUI();
@@ -758,8 +766,7 @@ export class RiggedApp {
             <button class="big-victim-cta" id="btn-run-victims">💀 Run 6 Blind Victims (Simulate Traffic)</button>
 
             <div class="modal-footer-btns">
-              <button class="tool-btn" id="btn-publish-scorecard" type="button">${RIGGED_CAMERA_ICON_SVG}<span>Share Scorecard</span></button>
-              <button class="tool-btn" id="btn-play-published">▶ Play Challenge</button>
+              <button class="tool-btn" id="btn-play-published">▶ Test Trap</button>
               <button class="tool-btn" id="btn-edit-published">✏️ Edit More</button>
               <button class="tool-btn" id="btn-close-publish">Close</button>
             </div>
@@ -1352,7 +1359,6 @@ export class RiggedApp {
       levelClearPill: q('level-clear-pill'),
       levelClearPillText: q('level-clear-pill-text'),
       btnShareLevelClear: q<HTMLButtonElement>('btn-share-level-clear'),
-      btnPublishScorecard: q<HTMLButtonElement>('btn-publish-scorecard'),
       btnBootcampScorecard: q<HTMLButtonElement>('btn-bootcamp-scorecard'),
       scorecardModal: q('scorecard-modal'),
       scorecardPreviewImg: q<HTMLImageElement>('scorecard-preview-img'),
@@ -2155,6 +2161,7 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       this.pendingChallengeRoom = null;
+      this.pendingChallengeIsOwnBuild = false;
       this.clearUrlQueryParam();
       getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
       this.startBootcampRoom(this.getNextBootcampIndex());
@@ -2457,29 +2464,6 @@ export class RiggedApp {
     this.bindEditorCanvasPointers();
 
     // Publish Modal controls
-    this.els.btnPublishScorecard.addEventListener('click', () => {
-      if (!this.lastPublished) return;
-      soundEngine.unlock();
-      soundEngine.playClick();
-      const pub = this.lastPublished;
-      const card: ScorecardData = {
-        roomName: pub.name,
-        subtitle: `Verified Custom Trap • #${pub.code}`,
-        code: pub.code,
-        cols: pub.room.cols ?? GRID_COLS,
-        rows: pub.room.rows ?? GRID_ROWS,
-        tiles: [...pub.room.tiles],
-        splats: [...this.splats],
-        clearTicks: this.sim.activeTicks || this.sim.tick,
-        deaths: this.deathsInRoom,
-        nemesisTrap: computeRoomNemesisTrap(this.roomDeathCauses) ?? 'Creator Verified',
-        shareLabel: pub.shareValue,
-        badgeText: '🛠️ VERIFIED TRAP',
-        headline: 'CAN YOU BEAT MY TRAP?',
-      };
-      void this.shareScorecard(card, pub.isUrl ? pub.shareValue : undefined);
-    });
-
     this.els.btnCopyLink.addEventListener('click', async () => {
       if (!this.lastPublished) return;
       soundEngine.playClick();
@@ -2487,13 +2471,7 @@ export class RiggedApp {
       getPlatformBridge().haptic('light');
       const kind = this.lastPublished.isUrl ? 'link' : 'room code';
       if (ok) {
-        const wasLocked = !isProPackUnlocked();
         markViralChallengeShared();
-        if (wasLocked) {
-          this.syncProModalUI();
-          this.showToast(`😈 Copied & Devil Pack unlocked free!`);
-          return;
-        }
       }
       this.showToast(ok ? `Copied ${kind} for #${this.lastPublished.code}!` : 'Copy failed');
     });
@@ -3234,10 +3212,16 @@ export class RiggedApp {
 
     if (this.pendingChallengeRoom) {
       const code = this.pendingChallengeRoom.code ?? 'USER';
-      this.els.splashEyebrow.textContent = `CHALLENGE RECEIVED • #${code}`;
-      this.els.splashTagline.textContent = `"${this.pendingChallengeRoom.name}" — Beat the creator!`;
+      if (this.pendingChallengeIsOwnBuild) {
+        this.els.splashEyebrow.textContent = `YOUR PUBLISHED TRAP • #${code}`;
+        this.els.splashTagline.textContent = `"${this.pendingChallengeRoom.name}" — Share this link to trap your friends!`;
+        this.els.btnSplashPlay.textContent = '▶ TEST YOUR TRAP';
+      } else {
+        this.els.splashEyebrow.textContent = `CHALLENGE RECEIVED • #${code}`;
+        this.els.splashTagline.textContent = `"${this.pendingChallengeRoom.name}" — Beat the creator!`;
+        this.els.btnSplashPlay.textContent = '▶ ACCEPT CHALLENGE';
+      }
       this.els.splashTagline.classList.remove('hidden');
-      this.els.btnSplashPlay.textContent = '▶ ACCEPT CHALLENGE';
       this.els.btnSplashBootcampAlt.classList.remove('hidden');
     } else {
       this.els.splashEyebrow.textContent = 'TRUST NOTHING.';
@@ -3261,6 +3245,7 @@ export class RiggedApp {
     if (this.pendingChallengeRoom) {
       const room = this.pendingChallengeRoom;
       this.pendingChallengeRoom = null;
+      this.pendingChallengeIsOwnBuild = false;
       this.startPlayRoom(room, true);
     } else {
       this.startBootcampRoom(this.getNextBootcampIndex());
@@ -4080,11 +4065,18 @@ export class RiggedApp {
 
     this.closeImportModal();
     const payload = encodeRoomPayload(room.tiles, room.name);
-    recordIncomingChallenge(room, payload, true);
+    const ownBuild = isOwnPublishedRoom(room.code);
+    if (!ownBuild) {
+      recordIncomingChallenge(room, payload, true);
+    }
     this.updateInboxBadge();
     this.setUrlQueryParam(payload);
     this.startPlayRoom(room, true);
-    this.showToast(`Loaded Challenge Room #${room.code ?? ''}!`);
+    this.showToast(
+      ownBuild
+        ? `Loaded your published trap #${room.code ?? ''}!`
+        : `Loaded Challenge Room #${room.code ?? ''}!`,
+    );
   }
 
   private launchFailReelForRoom(
@@ -4400,7 +4392,9 @@ export class RiggedApp {
       const code = this.activeRoom.code ?? 'CUSTOM';
       const bannerText = document.getElementById('challenge-banner-text');
       if (bannerText) {
-        bannerText.textContent = `CHALLENGE ROOM #${code} — BEAT THE CREATOR`;
+        bannerText.textContent = isOwnPublishedRoom(this.activeRoom.code)
+          ? `CREATOR PREVIEW #${code} — TEST RUN`
+          : `CHALLENGE ROOM #${code} — BEAT THE CREATOR`;
       }
       this.els.challengeBanner.classList.remove('hidden');
     } else {
@@ -4791,11 +4785,12 @@ export class RiggedApp {
         this.syncHudValues();
         this.syncXrayVisibility();
 
-        // Throttled run submission for Community / Daily / Challenge rooms (1st death & every 5th)
+        // Throttled run submission for Community / Daily / Challenge rooms (skip creator's own test runs)
         if (
           this.mode === 'play' &&
           this.isChallengeUrlRoom &&
           this.activeRoom.code &&
+          !isOwnPublishedRoom(this.activeRoom.code) &&
           (this.deathsInRoom === 1 || this.deathsInRoom % 5 === 0)
         ) {
           void getBackendServices()
@@ -4955,11 +4950,16 @@ export class RiggedApp {
 
     if (this.isChallengeUrlRoom) {
       const clearTicks = this.sim.activeTicks || this.sim.tick;
+      const isOwnBuild = isOwnPublishedRoom(this.activeRoom.code);
+      const isDaily = Boolean(this.activeCommunityMeta?.dailyDate);
+      const isCommunity = Boolean(this.activeCommunityMeta);
       const snap = this.buildScorecardSnapshot(this.activeRoom, clearTicks, this.deathsInRoom, {
-        badgeText: this.activeCommunityMeta?.dailyDate ? '🔥 DAILY CLEARED' : undefined,
+        badgeText: isDaily ? '🔥 DAILY CLEARED' : undefined,
       });
-      this.lastScorecardSnapshot = snap.data;
-      if (this.activeRoom.code) {
+      this.lastScorecardSnapshot = isOwnBuild ? null : snap.data;
+
+      // Only record clears & cloud runs when playing someone else's challenge/community/daily room
+      if (!isOwnBuild && this.activeRoom.code) {
         markChallengeCleared(this.activeRoom.code, this.deathsInRoom);
         markCommunityRoomCleared(this.activeRoom.code);
         this.updateInboxBadge();
@@ -4974,30 +4974,32 @@ export class RiggedApp {
           })
           .catch(() => undefined);
       }
-      const isDaily = Boolean(this.activeCommunityMeta?.dailyDate);
-      const isCommunity = Boolean(this.activeCommunityMeta);
-      if (this.activeCommunityMeta?.dailyDate) {
+      if (!isOwnBuild && this.activeCommunityMeta?.dailyDate) {
         markDailyRoomCleared(this.activeCommunityMeta.dailyDate);
         void this.refreshDailyRoomBanner();
       }
       const secs = (clearTicks / 60).toFixed(2);
       const code = this.activeRoom.code ? `#${this.activeRoom.code}` : '';
       const deathLabel = `${this.deathsInRoom} ${this.deathsInRoom === 1 ? 'death' : 'deaths'}`;
-      this.els.challengeWinEyebrow.textContent = isDaily
-        ? `🔥 DAILY TRAP CLEARED${code ? ` • ${code}` : ''}`
-        : isCommunity
-          ? `🌍 COMMUNITY TRAP CLEARED${code ? ` • ${code}` : ''}`
-          : `⚔️ CHALLENGE CLEARED${code ? ` • ${code}` : ''}`;
+      this.els.challengeWinEyebrow.textContent = isOwnBuild
+        ? `🛠️ TEST PREVIEW PASSED${code ? ` • ${code}` : ''}`
+        : isDaily
+          ? `🔥 DAILY TRAP CLEARED${code ? ` • ${code}` : ''}`
+          : isCommunity
+            ? `🌍 COMMUNITY TRAP CLEARED${code ? ` • ${code}` : ''}`
+            : `⚔️ CHALLENGE CLEARED${code ? ` • ${code}` : ''}`;
       this.els.challengeWinTitle.textContent = this.activeRoom.name || 'Challenge Cleared!';
-      this.els.challengeWinText.textContent =
-        this.deathsInRoom === 0
+      this.els.challengeWinText.textContent = isOwnBuild
+        ? `Preview cleared in ${secs}s (${deathLabel}) — not saved to player stats.`
+        : this.deathsInRoom === 0
           ? `Flawless 0-death escape in ${secs}s! Dare your friends to beat it.`
           : `Survived the traps in ${secs}s (${deathLabel}). Share your run or try for a faster clear!`;
       this.els.challengeWinStatTime.textContent = `${secs}s`;
       this.els.challengeWinStatDeaths.textContent =
         this.deathsInRoom === 0 ? '🏆 0' : String(this.deathsInRoom);
+      this.els.btnShareScorecardWin.classList.toggle('hidden', isOwnBuild);
       this.els.btnWatchFasterRuns.classList.add('hidden');
-      this.els.btnBuildFromWin.classList.toggle('hidden', isDaily || isCommunity);
+      this.els.btnBuildFromWin.classList.toggle('hidden', isOwnBuild || isDaily || isCommunity);
       this.els.btnHomeFromWin.classList.remove('hidden');
       this.renderer.clearShake();
       this.input.clearAll();
@@ -5005,7 +5007,7 @@ export class RiggedApp {
       void this.els.challengeWinBanner.offsetWidth;
       this.els.challengeWinBanner.classList.add('is-celebrating');
       getPlatformBridge().haptic('success');
-      if (this.activeRoom.code) {
+      if (!isOwnBuild && this.activeRoom.code) {
         void this.loadFasterRunsAfterClear(this.activeRoom.code, clearTicks);
       }
       return;

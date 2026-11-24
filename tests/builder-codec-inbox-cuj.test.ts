@@ -14,6 +14,7 @@ import {
 import {
   deleteInboxRoom,
   getUnreadInboxCount,
+  isOwnPublishedRoom,
   loadClearedBootcampIds,
   loadInboxRooms,
   markBootcampCleared,
@@ -249,6 +250,8 @@ describe('Schadenfreude Inbox & Bootcamp Progress Storage CUJs', () => {
     );
     assert.ok(ownCheck);
     assert.equal(ownCheck.category, 'build');
+    assert.equal(isOwnPublishedRoom(buildCode), true);
+    assert.equal(isOwnPublishedRoom(challengeCode), false);
 
     // 4. Marking 'challenge' tab viewed clears only incoming challenges, leaving 'build' unread intact
     markInboxCategoryRead('challenge');
@@ -305,6 +308,10 @@ describe('Schadenfreude Inbox & Bootcamp Progress Storage CUJs', () => {
     assert.ok(appSrc.includes('markInboxCategoryRead('), 'Closing/switching tabs must auto-mark viewed tab read');
     assert.ok(appSrc.includes('markInboxRoomRead('), 'Clicking a card action must mark item read');
     assert.ok(appSrc.includes('inbox-new-pill'), 'Unread cards must display NEW pill');
+    assert.ok(
+      appSrc.includes('YOUR PUBLISHED TRAP') && appSrc.includes('▶ TEST YOUR TRAP'),
+      'Creator opening their own shared link must see YOUR PUBLISHED TRAP / TEST YOUR TRAP instead of ACCEPT CHALLENGE',
+    );
     assert.ok(cssSrc.includes('.inbox-card.is-unread'), 'Missing distinct CSS highlight for unread inbox cards');
     assert.ok(cssSrc.includes('.inbox-tabs'), 'Missing CSS for bifurcated inbox tab switcher');
   });

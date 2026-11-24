@@ -97,7 +97,12 @@ describe('WS4 — Safe Share Origin Fallback & ?level Deep-Link CUJs', () => {
     assert.ok(appTs.includes('id="btn-share-scorecard-win"'), 'Challenge/Daily win banner must include Share Scorecard button');
     assert.ok(appTs.includes('id="btn-share-level-clear"'), 'Campaign level clear pill must include Share Scorecard button');
     assert.ok(appTs.includes('id="btn-bootcamp-scorecard"'), 'Campaign Complete modal must include Share Scorecard button');
-    assert.ok(appTs.includes('id="btn-publish-scorecard"'), 'Publish Verified Room modal must include Share Scorecard button');
+    assert.ok(
+      !appTs.includes('id="btn-publish-scorecard"') &&
+        appTs.includes('TEST PREVIEW PASSED') &&
+        appTs.includes('!isOwnBuild && this.activeRoom.code'),
+      'Creator Build/Publish and Test Preview runs must not offer Share Scorecard or record player clears',
+    );
     assert.ok(appTs.includes('id="scorecard-modal"') && appTs.includes('id="btn-scorecard-share"'), 'Scorecard preview modal must display rendered PNG with 1-tap Share Image');
     assert.ok(appTs.includes('parseLevelParamFromUrl('), 'App boot flow must support ?level= deep links');
 
