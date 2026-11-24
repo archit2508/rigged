@@ -84,23 +84,50 @@ describe('Builder Mode & Base Layout Picker CUJs', () => {
     assert.equal(editor.tiles[tileIndex(6, 8)], Tile.EMPTY);
   });
 
-  it('validates Verify-to-Publish requirements (1 START + EXIT/RUNNING_EXIT + at least 1 trap)', () => {
+  it('validates Verify-to-Publish requirements (1 START + EXIT/RUNNING_EXIT + at least 1 trap or spike)', () => {
     const editor = new RoomEditorState();
-    // Untouched starter has no trap yet -> must fail validation!
+    // Untouched Flat Pit Corridor starter has no traps/spikes yet -> must fail validation!
     const noTrap = editor.validate();
     assert.equal(noTrap.ok, false);
     assert.ok(noTrap.error?.toLowerCase().includes('trap'));
 
-    // Even Gap Bridge starter (with static spikes) requires placing at least 1 troll trap
-    editor.selectStarter(1);
+    // Non-trap utility tiles (Wall, True Checkpoint) alone do NOT satisfy the trap requirement
+    editor.paintCell(5, 6, Tile.SOLID);
+    editor.paintCell(6, 6, Tile.CHECKPOINT);
     assert.equal(editor.validate().ok, false);
 
-    // Place a trap -> now valid!
-    editor.selectStarter(0);
-    editor.paintCell(5, 7, Tile.GHOST_FLOOR);
+    // Every single trap & hazard tile (Static Spike + all 10 Lie Traps) satisfies the trap requirement
+    const allTrapTiles = [
+      Tile.SPIKE,
+      Tile.GHOST_FLOOR,
+      Tile.RUNNING_EXIT,
+      Tile.CEILING_SLAM,
+      Tile.DELAYED_SPIKE,
+      Tile.GRAVITY_FLIP,
+      Tile.TROLL_SPRING,
+      Tile.POP_WALL,
+      Tile.FAKE_EXIT,
+      Tile.SIDE_SPIKE,
+      Tile.REVERSE_CONTROLS,
+    ] as const;
+
+    for (const trapTile of allTrapTiles) {
+      editor.selectStarter(0);
+      editor.paintCell(6, 6, trapTile);
+      assert.equal(
+        editor.validate().ok,
+        true,
+        `Expected trap tile ${trapTile} to satisfy Verify trap requirement`,
+      );
+    }
+
+    // Gap Bridge starter (contains static spikes) is also valid
+    editor.selectStarter(1);
     assert.equal(editor.validate().ok, true);
 
     // Remove START -> validation fails
+    editor.selectStarter(0);
+    editor.paintCell(5, 7, Tile.GHOST_FLOOR);
     const startIdx = editor.tiles.indexOf(Tile.START);
     editor.paintCell(startIdx % GRID_COLS, Math.floor(startIdx / GRID_COLS), Tile.EMPTY);
     assert.equal(editor.validate().ok, false);

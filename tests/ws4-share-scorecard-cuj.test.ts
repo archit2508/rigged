@@ -132,6 +132,6 @@ describe('WS4 — Safe Share Origin Fallback & ?level Deep-Link CUJs', () => {
         appTs.includes('id="privacy-modal"'),
       'Privacy Policy opens as an in-app modal so returning to RIGGED never restarts the app',
     );
-    assert.ok(appTs.includes('isNativeAndroidPlatform()'), 'Native Android must guard WebView Google popup & desktop Shorts toggle');
+    assert.ok(appTs.includes('isNativeAndroidPlatform()'), 'Native Android must guard WebView Google popup auth');
   });
 });

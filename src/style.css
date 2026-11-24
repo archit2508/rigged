@@ -76,38 +76,6 @@ textarea {
   transition: max-width 0.2s ease, border-radius 0.2s ease;
 }
 
-/* Toggleable 9:16 Mobile / Shorts Preview Frame */
-.app-shell.is-shorts-frame {
-  padding: 14px;
-}
-
-.app-shell.is-shorts-frame .device-frame {
-  width: min(100%, calc((100dvh - 28px) * 9 / 16));
-  max-width: 430px;
-  height: min(calc(100dvh - 28px), 840px);
-  background: var(--bg-surface);
-  border: 2px solid var(--border-strong);
-  border-radius: 26px;
-  padding: 12px 10px 14px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
-}
-
-.app-shell.is-shorts-frame .desktop-keys-hint {
-  display: none;
-}
-
-.app-shell.is-shorts-frame .hud-bar {
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 8px;
-}
-
-.app-shell.is-shorts-frame .brand-tag {
-  font-size: 0.78rem;
-  padding: 3px 6px;
-}
-
 /* Minimal Top HUD */
 .hud-bar {
   display: flex;
@@ -1092,8 +1060,6 @@ textarea {
 
 /* Hide desktop-only Play Mode toggles on coarse-pointer touch screens */
 @media (pointer: coarse) {
-
-  #btn-shorts,
   #btn-pad-toggle,
   .desktop-keys-hint {
     display: none !important;
@@ -1137,15 +1103,13 @@ textarea {
    - Side-docked horizontal Builder (flex-direction: row, 100dvh)
    ============================================================================ */
 @media (orientation: landscape) and (max-height: 540px) {
-
-  #btn-shorts,
   #btn-pad-toggle,
   .desktop-keys-hint,
   .room-caption-row {
     display: none !important;
   }
 
-  .app-shell:not(.is-shorts-frame) {
+  .app-shell {
     padding: 0;
     height: 100dvh;
     max-height: 100dvh;
@@ -1153,7 +1117,7 @@ textarea {
     background: #14100e;
   }
 
-  .app-shell:not(.is-shorts-frame) .device-frame {
+  .app-shell .device-frame {
     max-width: none;
     width: 100%;
     height: 100dvh;
@@ -1163,11 +1127,11 @@ textarea {
     gap: 0;
   }
 
-  .app-shell:not(.is-shorts-frame) .hud-bar {
+  .app-shell .hud-bar {
     display: none;
   }
 
-  .app-shell:not(.is-shorts-frame) .stage-area {
+  .app-shell .stage-area {
     width: 100%;
     height: 100dvh;
     max-height: 100dvh;
@@ -1176,7 +1140,7 @@ textarea {
     padding: 0;
   }
 
-  .app-shell:not(.is-shorts-frame) .stage-wrap {
+  .app-shell .stage-wrap {
     width: 100%;
     height: 100%;
     max-height: 100%;
@@ -1184,7 +1148,7 @@ textarea {
     padding: 4px 0;
   }
 
-  .app-shell:not(.is-shorts-frame) #game-canvas {
+  .app-shell #game-canvas {
     width: auto;
     height: 100%;
     max-width: 100%;
@@ -1196,7 +1160,7 @@ textarea {
   }
 
   /* Floating Corner HUD Pills (zero layout height cost; hidden in Build Mode & Splash) */
-  .app-shell:not(.mode-editor):not(.mode-splash):not(.is-shorts-frame) .mobile-hud-pill {
+  .app-shell:not(.mode-editor):not(.mode-splash) .mobile-hud-pill {
     display: inline-flex;
     position: fixed;
     top: max(22px, calc(env(safe-area-inset-top, 0px) + 10px));
@@ -1253,7 +1217,7 @@ textarea {
     text-align: right;
   }
 
-  .app-shell:not(.mode-editor):not(.mode-splash):not(.is-shorts-frame) .mobile-hud-right {
+  .app-shell:not(.mode-editor):not(.mode-splash) .mobile-hud-right {
     display: inline-flex;
     position: fixed;
     top: max(22px, calc(env(safe-area-inset-top, 0px) + 10px));
@@ -1292,7 +1256,7 @@ textarea {
   }
 
   /* Float contextual banners so they never crush canvas height */
-  .app-shell:not(.is-shorts-frame) .context-banner {
+  .app-shell .context-banner {
     position: fixed;
     top: max(22px, calc(env(safe-area-inset-top, 0px) + 10px));
     left: 50%;
@@ -1307,13 +1271,13 @@ textarea {
     box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
   }
 
-  .app-shell:not(.is-shorts-frame) .context-banner span {
+  .app-shell .context-banner span {
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   /* Float Fail-Reel controls cleanly along bottom edge */
-  .app-shell:not(.is-shorts-frame) .failreel-dock {
+  .app-shell .failreel-dock {
     position: fixed;
     bottom: max(8px, env(safe-area-inset-bottom));
     left: 50%;
@@ -1329,13 +1293,13 @@ textarea {
     -webkit-backdrop-filter: blur(6px);
   }
 
-  .app-shell:not(.is-shorts-frame) .failreel-dock .tool-btn {
+  .app-shell .failreel-dock .tool-btn {
     padding: 5px 8px;
     font-size: 0.7rem;
   }
 
   /* Floating Translucent Touch Controls anchored to bottom-left / bottom-right margins */
-  .app-shell:not(.is-shorts-frame) .touch-dock {
+  .app-shell .touch-dock {
     position: fixed;
     inset: 0;
     pointer-events: none;
@@ -1346,18 +1310,18 @@ textarea {
     z-index: 20;
   }
 
-  .app-shell:not(.is-shorts-frame) .touch-mode-row {
+  .app-shell .touch-mode-row {
     display: none;
   }
 
-  .app-shell:not(.is-shorts-frame) .classic-pad {
+  .app-shell .classic-pad {
     position: fixed;
     inset: 0;
     pointer-events: none;
     display: block;
   }
 
-  .app-shell:not(.is-shorts-frame) .dpad-group {
+  .app-shell .dpad-group {
     position: fixed;
     left: max(12px, env(safe-area-inset-left));
     bottom: max(14px, env(safe-area-inset-bottom));
@@ -1366,7 +1330,7 @@ textarea {
     pointer-events: auto;
   }
 
-  .app-shell:not(.is-shorts-frame) .pad-btn {
+  .app-shell .pad-btn {
     background: rgba(255, 255, 255, 0.14);
     border: 1.5px solid rgba(255, 255, 255, 0.36);
     color: rgba(255, 255, 255, 0.92);
@@ -1376,14 +1340,14 @@ textarea {
     transition: transform 0.05s ease, background-color 0.07s ease, border-color 0.07s ease;
   }
 
-  .app-shell:not(.is-shorts-frame) .dir-btn {
+  .app-shell .dir-btn {
     width: 68px;
     height: 68px;
     border-radius: 17px;
     font-size: 1.4rem;
   }
 
-  .app-shell:not(.is-shorts-frame) .jump-btn {
+  .app-shell .jump-btn {
     position: fixed;
     right: max(12px, env(safe-area-inset-right));
     bottom: max(14px, env(safe-area-inset-bottom));
@@ -1396,21 +1360,21 @@ textarea {
     color: #fff3e6;
   }
 
-  .app-shell:not(.is-shorts-frame) .pad-btn.is-pressed {
+  .app-shell .pad-btn.is-pressed {
     background: rgba(255, 255, 255, 0.42);
     border-color: rgba(255, 255, 255, 0.88);
     color: var(--ink-dark);
     transform: scale(0.95);
   }
 
-  .app-shell:not(.is-shorts-frame) .toast {
+  .app-shell .toast {
     top: max(44px, calc(38px + env(safe-area-inset-top)));
     font-size: 0.72rem;
     padding: 5px 12px;
   }
 
   /* Side-Docked Mobile Landscape Builder (flex-direction: row, 100dvh) */
-  .app-shell.mode-editor:not(.is-shorts-frame) .stage-area {
+  .app-shell.mode-editor .stage-area {
     flex-direction: row;
     align-items: stretch;
     justify-content: flex-start;
@@ -1420,14 +1384,14 @@ textarea {
     gap: 0;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .stage-wrap {
+  .app-shell.mode-editor .stage-wrap {
     flex: 1;
     min-width: 0;
     height: 100%;
     padding: 8px 6px 8px 8px;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-dock {
+  .app-shell.mode-editor .editor-dock {
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -1442,7 +1406,7 @@ textarea {
     overflow: hidden;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-toolbar {
+  .app-shell.mode-editor .editor-toolbar {
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -1451,7 +1415,7 @@ textarea {
     width: 100%;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-top-row {
+  .app-shell.mode-editor .editor-top-row {
     display: flex;
     align-items: center;
     gap: 5px;
@@ -1459,43 +1423,43 @@ textarea {
     width: 100%;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-play-btn {
+  .app-shell.mode-editor .editor-play-btn {
     display: inline-flex;
     padding: 5px 8px;
     font-size: 0.72rem;
     flex-shrink: 0;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-name-input {
+  .app-shell.mode-editor .editor-name-input {
     min-width: 0;
     flex: 1;
     padding: 4px 7px;
     font-size: 0.75rem;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-actions {
+  .app-shell.mode-editor .editor-actions {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
     gap: 5px;
     width: 100%;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-actions .tool-btn {
+  .app-shell.mode-editor .editor-actions .tool-btn {
     padding: 4px 5px;
     font-size: 0.72rem;
     gap: 3px;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-actions .btn-text {
+  .app-shell.mode-editor .editor-actions .btn-text {
     display: none;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-actions .btn-icon,
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-actions .btn-short {
+  .app-shell.mode-editor .editor-actions .btn-icon,
+  .app-shell.mode-editor .editor-actions .btn-short {
     display: inline;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-palette-scroll {
+  .app-shell.mode-editor .editor-palette-scroll {
     flex: 1;
     min-height: 0;
     width: 100%;
@@ -1504,14 +1468,14 @@ textarea {
     padding-right: 1px;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .palette-grid {
+  .app-shell.mode-editor .palette-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px;
     width: 100%;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .palette-item {
+  .app-shell.mode-editor .palette-item {
     flex-direction: row;
     align-items: center;
     justify-content: flex-start;
@@ -1522,29 +1486,29 @@ textarea {
     min-width: 0;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .palette-item:last-child:nth-child(odd) {
+  .app-shell.mode-editor .palette-item:last-child:nth-child(odd) {
     grid-column: 1 / -1;
     justify-content: center;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .swatch {
+  .app-shell.mode-editor .swatch {
     width: 14px;
     height: 14px;
     border-radius: 4px;
     flex-shrink: 0;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .pal-label {
+  .app-shell.mode-editor .pal-label {
     flex: 1;
     min-width: 0;
     text-align: left;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .palette-item:last-child:nth-child(odd) .pal-label {
+  .app-shell.mode-editor .palette-item:last-child:nth-child(odd) .pal-label {
     flex: 0 1 auto;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .lie-tag {
+  .app-shell.mode-editor .lie-tag {
     position: static;
     margin-left: auto;
     flex-shrink: 0;
@@ -1552,7 +1516,7 @@ textarea {
     padding: 1.5px 2.5px;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-hint {
+  .app-shell.mode-editor .editor-hint {
     flex-shrink: 0;
     width: 100%;
     max-width: 100%;
@@ -1567,14 +1531,14 @@ textarea {
     color: #e6dacb;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-verify-cta {
+  .app-shell.mode-editor .editor-verify-cta {
     flex-shrink: 0;
     width: 100%;
     padding: 8px 10px;
     font-size: 0.78rem;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-coach {
+  .app-shell.mode-editor .editor-coach {
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
@@ -1583,7 +1547,7 @@ textarea {
     flex-shrink: 0;
   }
 
-  .app-shell.mode-editor:not(.is-shorts-frame) .editor-coach-actions {
+  .app-shell.mode-editor .editor-coach-actions {
     justify-content: space-between;
   }
 }
@@ -2439,7 +2403,6 @@ textarea {
 
   .brand-tag,
   .hud-stat .stat-label,
-  #btn-shorts,
   #btn-pad-toggle {
     display: none !important;
   }

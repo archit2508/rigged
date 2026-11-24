@@ -12,9 +12,10 @@ import {
   type BuilderStarterTemplate,
 } from '../levels/bootcamp.ts';
 
-const LIE_TRAP_TILES: ReadonlySet<TileType> = new Set(
-  TILE_PALETTE.filter((item) => item.isLieTrigger).map((item) => item.id),
-);
+const VALID_TRAP_TILES: ReadonlySet<TileType> = new Set([
+  Tile.SPIKE,
+  ...TILE_PALETTE.filter((item) => item.isLieTrigger).map((item) => item.id),
+]);
 
 export class RoomEditorState {
   tiles: TileType[];
@@ -115,7 +116,7 @@ export class RoomEditorState {
     if (!this.tiles.includes(Tile.EXIT) && !this.tiles.includes(Tile.RUNNING_EXIT)) {
       return { ok: false, error: 'Place an Exit Door (or Running Door) first!' };
     }
-    const hasTrap = this.tiles.some((t) => LIE_TRAP_TILES.has(t));
+    const hasTrap = this.tiles.some((t) => VALID_TRAP_TILES.has(t));
     if (!hasTrap) {
       return { ok: false, error: 'Place at least 1 trap before verifying!' };
     }

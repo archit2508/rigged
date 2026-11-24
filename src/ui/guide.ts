@@ -114,7 +114,7 @@ export const HOWTO_SLIDES: readonly HowToSlideMeta[] = [
     bullets: [
       'Rewatch Fail-Reels and stats anytime in INBOX.',
       'Copy a zero-server link or RIGGED:#CODE for friends to open in LOAD.',
-      'Toggle 9:16 for mobile/Shorts framing.',
+      'Publish verified traps to Community Traps so players worldwide can try them.',
     ],
   },
 ];

@@ -167,7 +167,6 @@ export class RiggedApp {
   } | null = null;
 
   // Layout & UI state
-  private shortsFrame = false;
   private touchControlsVisible = false;
   private inboxOpen = false;
   private activeInboxTab: InboxCategory = 'build';
@@ -248,7 +247,6 @@ export class RiggedApp {
     btnPauseSound: HTMLButtonElement;
     btnPauseHome: HTMLButtonElement;
     btnBuild: HTMLButtonElement;
-    btnShorts: HTMLButtonElement;
     btnSound: HTMLButtonElement;
     btnGhosts: HTMLButtonElement;
     btnPadToggle: HTMLButtonElement;
@@ -290,7 +288,6 @@ export class RiggedApp {
     trapDetail: HTMLElement;
     failReelDock: HTMLElement;
     btnReelCopy: HTMLButtonElement;
-    btnReelShorts: HTMLButtonElement;
     touchDock: HTMLElement;
     classicPad: HTMLElement;
     publishModal: HTMLElement;
@@ -640,7 +637,6 @@ export class RiggedApp {
             </div>
             <div class="hud-right">
               <button class="hud-btn primary-accent hidden" id="btn-build" title="Return to Home Screen">HOME</button>
-              <button class="hud-btn" id="btn-shorts" title="Toggle 9:16 Mobile / Shorts Frame">9:16</button>
               <button class="icon-btn" id="btn-ghosts" aria-label="Toggle Death Ghosts" title="Toggle Death Ghosts">👻</button>
               <button class="icon-btn" id="btn-pad-toggle" aria-label="Toggle Touch Controls" title="Toggle Touch Controls">🎮</button>
               <button class="icon-btn" id="btn-sound" aria-label="Toggle Sound" title="Toggle Sound">🔊</button>
@@ -719,7 +715,6 @@ export class RiggedApp {
               <button class="tool-btn" id="btn-reel-replay">↻ Replay Reel</button>
               <button class="tool-btn verify-cta" id="btn-reel-more">💀 Run 6 More Victims</button>
               <button class="tool-btn" id="btn-reel-copy">📋 Copy Challenge Link</button>
-              <button class="tool-btn" id="btn-reel-shorts" title="Toggle 9:16 Shorts Export Frame">9:16 Shorts</button>
               <button class="tool-btn" id="btn-reel-done">Done</button>
             </section>
 
@@ -1306,7 +1301,6 @@ export class RiggedApp {
       btnPauseSound: q<HTMLButtonElement>('btn-pause-sound'),
       btnPauseHome: q<HTMLButtonElement>('btn-pause-home'),
       btnBuild: q<HTMLButtonElement>('btn-build'),
-      btnShorts: q<HTMLButtonElement>('btn-shorts'),
       btnSound: q<HTMLButtonElement>('btn-sound'),
       btnGhosts: q<HTMLButtonElement>('btn-ghosts'),
       btnPadToggle: q<HTMLButtonElement>('btn-pad-toggle'),
@@ -1348,7 +1342,6 @@ export class RiggedApp {
       trapDetail: q('trap-detail'),
       failReelDock: q('failreel-dock'),
       btnReelCopy: q<HTMLButtonElement>('btn-reel-copy'),
-      btnReelShorts: q<HTMLButtonElement>('btn-reel-shorts'),
       touchDock: q('touch-dock'),
       classicPad: q('classic-pad'),
       publishModal: q('publish-modal'),
@@ -1540,17 +1533,6 @@ export class RiggedApp {
     this.renderFrame(performance.now());
   }
 
-  private toggleShortsFrame(): void {
-    this.shortsFrame = !this.shortsFrame;
-    this.els.shell.classList.toggle('is-shorts-frame', this.shortsFrame);
-    this.els.btnShorts.classList.toggle('is-active', this.shortsFrame);
-    this.els.btnReelShorts.classList.toggle('is-active', this.shortsFrame);
-    if (this.shortsFrame) {
-      this.touchControlsVisible = true;
-    }
-    this.handleViewportResize();
-  }
-
   private openPauseModal(): void {
     this.pauseOpen = true;
     this.input.clearAll();
@@ -1707,10 +1689,8 @@ export class RiggedApp {
     (window as unknown as { __RIGGED_BACK__?: () => boolean }).__RIGGED_BACK__ = () =>
       this.handleAndroidBack();
 
-    // Hide desktop-only 9:16 toggle and WebView-blocked Google popup auth on native Android
+    // Hide WebView-blocked Google popup auth on native Android
     if (isNativeAndroidPlatform()) {
-      this.els.btnShorts.classList.add('hidden');
-      this.els.btnReelShorts.classList.add('hidden');
       this.els.btnAuthGoogle.classList.add('hidden');
       this.els.accountCloudAuth.querySelector('.auth-divider')?.classList.add('hidden');
     }
@@ -1904,9 +1884,6 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       this.closePauseModal();
-      if (this.shortsFrame) {
-        this.toggleShortsFrame();
-      }
       this.openSplash();
     });
 
@@ -2328,18 +2305,6 @@ export class RiggedApp {
       this.submitImportedCode();
     });
 
-    this.els.btnShorts.addEventListener('click', () => {
-      soundEngine.unlock();
-      soundEngine.playClick();
-      this.toggleShortsFrame();
-    });
-
-    this.els.btnReelShorts.addEventListener('click', () => {
-      soundEngine.unlock();
-      soundEngine.playClick();
-      this.toggleShortsFrame();
-    });
-
     this.els.btnSound.addEventListener('click', () => {
       soundEngine.toggleMute();
       this.syncSoundButton();
@@ -2572,9 +2537,6 @@ export class RiggedApp {
 
     document.getElementById('btn-reel-done')?.addEventListener('click', () => {
       soundEngine.playClick();
-      if (this.shortsFrame) {
-        this.toggleShortsFrame();
-      }
       if (this.watchingFasterRuns) {
         this.watchingFasterRuns = false;
         this.startPlayRoom(this.activeRoom, true, this.activeCommunityMeta);
@@ -3613,7 +3575,7 @@ export class RiggedApp {
       this.els.guideControlsStrip.innerHTML = `
         <span class="ctrl-item"><span class="kbd-chip">INBOX</span> Saved Fail-Reels</span>
         <span class="ctrl-item"><span class="kbd-chip">LOAD</span> Paste Link or #CODE</span>
-        <span class="ctrl-item"><span class="kbd-chip accent">9:16</span> Shorts Frame</span>
+        <span class="ctrl-item"><span class="kbd-chip accent">SHARE</span> Dare Friends</span>
       `;
       this.els.guideControlsStrip.classList.remove('hidden');
     }

@@ -90,8 +90,8 @@ describe('UI & E2E CUJ Contract Guards', () => {
       'Mobile landscape floating HUD pills must clear the top status bar and left/right screen edges',
     );
     const editorHintBlock = styleCss.slice(
-      styleCss.indexOf('.app-shell.mode-editor:not(.is-shorts-frame) .editor-hint'),
-      styleCss.indexOf('.app-shell.mode-editor:not(.is-shorts-frame) .editor-verify-cta'),
+      styleCss.indexOf('.app-shell.mode-editor .editor-hint'),
+      styleCss.indexOf('.app-shell.mode-editor .editor-verify-cta'),
     );
     assert.ok(
       editorHintBlock.includes('white-space: normal;'),
@@ -100,6 +100,10 @@ describe('UI & E2E CUJ Contract Guards', () => {
     assert.ok(
       !editorHintBlock.includes('text-overflow: ellipsis'),
       'Landscape Builder tooltip must not clip text with ellipsis',
+    );
+    assert.ok(
+      !appTs.includes('id="btn-shorts"') && !appTs.includes('id="btn-reel-shorts"'),
+      'Desktop/Fail-Reel 9:16 Shorts frame toggle should be removed',
     );
   });
 
