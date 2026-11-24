@@ -36,6 +36,7 @@ function createMemoryBridge(): PlatformBridge {
     removeStorage: (k) => void store.delete(k),
     copyToClipboard: async () => true,
     share: async () => true,
+    shareImage: async () => true,
     haptic: () => undefined,
     triggerRewardedHint: async () => true,
   };

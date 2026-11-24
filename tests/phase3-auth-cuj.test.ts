@@ -19,6 +19,7 @@ function createMemoryBridge(): PlatformBridge {
     removeStorage: (k) => void store.delete(k),
     copyToClipboard: async () => true,
     share: async () => true,
+    shareImage: async () => true,
     haptic: () => undefined,
     triggerRewardedHint: async () => true,
   };
@@ -85,6 +86,11 @@ describe('Phase 3 — Settings, Milestone Save Prompt & Bidirectional Sync Contr
     assert.ok(appTs.includes('id="btn-account-later"'), 'Milestone popup must include a Maybe Later dismissal');
     assert.ok(appTs.includes('id="btn-auth-google"'), 'Account modal must offer Google Sign-In');
     assert.ok(appTs.includes('id="account-email-form"'), 'Account modal must offer Email/Password');
+    assert.ok(appTs.includes('id="btn-auth-toggle-password"'), 'Sign-in modal must include Show/Hide Password toggle');
+    assert.ok(
+      appTs.includes('id="btn-auth-forgot"') && firebaseAdapterTs.includes('sendPasswordResetEmail('),
+      'Sign-in modal must wire Forgot Password via Firebase sendPasswordResetEmail',
+    );
     assert.ok(!appTs.includes('sendSignInLinkToEmail'), 'Email Magic Link must not be enabled');
   });
 

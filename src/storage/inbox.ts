@@ -11,6 +11,15 @@ const INBOX_KEY = 'rigged_inbox_v1';
 const CLEARED_KEY = 'rigged_bootcamp_cleared_v1';
 const LEVEL_STATS_KEY = 'rigged_level_stats_v1';
 const PRO_UNLOCK_KEY = 'rigged_pro_unlocked_v1';
+const VIRAL_UNLOCK_KEY = 'rigged_viral_unlock_shared_v1';
+const DAILY_CLEARED_KEY = 'rigged_daily_cleared_v1';
+const COMMUNITY_CLEARED_KEY = 'rigged_community_cleared_v1';
+const COMMUNITY_STATS_KEY = 'rigged_community_stats_v1';
+
+export interface CommunityRoomLocalStats {
+  addedAttempts: number;
+  addedClears: number;
+}
 
 export interface LevelBestStats {
   bestTicks: number;
@@ -228,4 +237,88 @@ export function setProPackUnlocked(unlocked: boolean): void {
   } else {
     getPlatformBridge().removeStorage(PRO_UNLOCK_KEY);
   }
+}
+
+export function hasSharedViralChallenge(): boolean {
+  return getPlatformBridge().getStorage(VIRAL_UNLOCK_KEY) === '1';
+}
+
+export function markViralChallengeShared(): void {
+  getPlatformBridge().setStorage(VIRAL_UNLOCK_KEY, '1');
+  setProPackUnlocked(true);
+}
+
+export function loadClearedDailyDates(): Set<string> {
+  const raw = getPlatformBridge().getStorage(DAILY_CLEARED_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw) as string[];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function isDailyRoomCleared(dateIso: string): boolean {
+  return loadClearedDailyDates().has(dateIso);
+}
+
+export function markDailyRoomCleared(dateIso: string): void {
+  const dates = [...loadClearedDailyDates()];
+  if (!dates.includes(dateIso)) {
+    dates.unshift(dateIso);
+  }
+  getPlatformBridge().setStorage(DAILY_CLEARED_KEY, JSON.stringify(dates.slice(0, 30)));
+}
+
+export function loadClearedCommunityCodes(): Set<string> {
+  const raw = getPlatformBridge().getStorage(COMMUNITY_CLEARED_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw) as string[];
+    return new Set(Array.isArray(parsed) ? parsed.map((c) => c.toUpperCase()) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function isCommunityRoomCleared(code: string): boolean {
+  return loadClearedCommunityCodes().has(code.trim().replace(/^#/, '').toUpperCase());
+}
+
+export function markCommunityRoomCleared(code: string): void {
+  const clean = code.trim().replace(/^#/, '').toUpperCase();
+  if (!clean) return;
+  const list = [...loadClearedCommunityCodes()];
+  if (!list.includes(clean)) {
+    list.unshift(clean);
+  }
+  getPlatformBridge().setStorage(COMMUNITY_CLEARED_KEY, JSON.stringify(list.slice(0, 200)));
+}
+
+export function loadCommunityStatsCache(): Record<string, CommunityRoomLocalStats> {
+  const raw = getPlatformBridge().getStorage(COMMUNITY_STATS_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Record<string, CommunityRoomLocalStats>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function recordCommunityRunStats(
+  roomCode: string,
+  outcome: 'dead' | 'won',
+): CommunityRoomLocalStats {
+  const clean = roomCode.trim().replace(/^#/, '').toUpperCase();
+  const all = loadCommunityStatsCache();
+  const prev = all[clean] ?? { addedAttempts: 0, addedClears: 0 };
+  const next: CommunityRoomLocalStats = {
+    addedAttempts: prev.addedAttempts + 1,
+    addedClears: prev.addedClears + (outcome === 'won' ? 1 : 0),
+  };
+  all[clean] = next;
+  getPlatformBridge().setStorage(COMMUNITY_STATS_KEY, JSON.stringify(all));
+  return next;
 }

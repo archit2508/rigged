@@ -113,7 +113,7 @@ export const HOWTO_SLIDES: readonly HowToSlideMeta[] = [
     body: 'After verifying, unleash 6 smart victim bots with different playstyles to test your traps and compute your room’s Clear Rate.',
     bullets: [
       'Rewatch Fail-Reels and stats anytime in INBOX.',
-      'Copy a zero-server link or HURDLEFAIR:#CODE for friends to open in LOAD.',
+      'Copy a zero-server link or RIGGED:#CODE for friends to open in LOAD.',
       'Toggle 9:16 for mobile/Shorts framing.',
     ],
   },

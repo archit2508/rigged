@@ -306,6 +306,16 @@ export interface InboxRoomRecord {
   myBestDeaths?: number;
 }
 
+export interface CheckpointSnapshot {
+  col: number;
+  row: number;
+  controlsReversed: boolean;
+  gravityDir: 1 | -1;
+  jumpScale: number;
+  speedScale: number;
+  physicsModTicks: number;
+}
+
 export type SimEvent =
   | { type: 'jump'; x: number; y: number; flipped: boolean }
   | { type: 'land'; x: number; y: number; flipped: boolean }
@@ -320,7 +330,7 @@ export type SimEvent =
   | { type: 'spike_pop'; col: number; row: number }
   | { type: 'gravity_flip'; x: number; y: number; toInverted: boolean }
   | { type: 'spring_boing'; x: number; y: number; dir: number }
-  | { type: 'checkpoint'; col: number; row: number; x: number; y: number }
+  | { type: 'checkpoint'; col: number; row: number; x: number; y: number; snapshot: CheckpointSnapshot }
   | { type: 'pop_wall'; col: number; row: number; x: number; y: number }
   | { type: 'fake_exit_tease'; x: number; y: number }
   | { type: 'fake_exit_betray'; col: number; row: number; x: number; y: number }

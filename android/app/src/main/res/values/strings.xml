@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">HurdleFair</string>
-    <string name="title_activity_main">HurdleFair</string>
+    <string name="app_name">RIGGED</string>
+    <string name="title_activity_main">RIGGED</string>
     <string name="package_name">com.rigged.game</string>
     <string name="custom_url_scheme">com.rigged.game</string>
 </resources>

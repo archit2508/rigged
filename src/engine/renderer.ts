@@ -74,7 +74,6 @@ export interface GhostRenderFrame {
 
 export interface OnboardingCueOptions {
   isTouch: boolean;
-  touchMode: 'classic' | 'onethumb';
 }
 
 export interface RenderOptions {
@@ -84,6 +83,8 @@ export interface RenderOptions {
   splats: DeathSplat[];
   smearedAnvils?: ReadonlySet<string>;
   xrayActive: boolean;
+  deathsInRoom?: number;
+  triggeredGravityFlips?: ReadonlySet<string>;
   editorTiles?: TileType[];
   editorHover?: { col: number; row: number } | null;
   editorSelectedTile?: TileType;
@@ -474,11 +475,21 @@ export class GameRenderer {
         isFloorTile(gf.col - 1, gf.row) || isFloorTile(gf.col + 1, gf.row);
       if (!embeddedInFloor) continue;
 
+      const pitCells: number[] = [];
+      let hasSpike = false;
       for (let r = gf.row + 1; r < rows; r++) {
         const idx = tileIndex(gf.col, r, cols);
         const t = tiles[idx];
         if (t === Tile.SOLID) break;
-        concealed.add(idx);
+        if (t === Tile.SPIKE) hasSpike = true;
+        pitCells.push(idx);
+      }
+      // Only mask cells beneath a Ghost Floor when they actually form a recessed spike pit,
+      // never a walkable open air corridor underneath an elevated Ghost Floor bridge!
+      if (hasSpike) {
+        for (const idx of pitCells) {
+          concealed.add(idx);
+        }
       }
     }
     return concealed;
@@ -738,9 +749,31 @@ export class GameRenderer {
       if (pw.col < minVisCol || pw.col > maxVisCol) continue;
       this.drawPopWall(ctx, pw);
     }
+    const showGravityShimmer = (opts.deathsInRoom ?? 0) >= 3 || opts.xrayActive;
+    let minCeilingExitRow = rows;
+    if (showGravityShimmer && gravityFlips.length > 0) {
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const t = activeSim.tiles[tileIndex(c, r, cols)];
+          if (
+            (t === Tile.EXIT || t === Tile.RUNNING_EXIT) &&
+            isDoorCeilingMounted(activeSim.tiles, c, r, cols, rows)
+          ) {
+            minCeilingExitRow = Math.min(minCeilingExitRow, r);
+          }
+        }
+      }
+    }
+    const hasCeilingExit = minCeilingExitRow < rows;
+
     for (const gf of gravityFlips) {
       if (gf.col < minVisCol || gf.col > maxVisCol) continue;
-      this.drawGravityFlip(ctx, gf);
+      const gfKey = `${gf.col},${gf.row}`;
+      const showHint =
+        showGravityShimmer &&
+        ((opts.triggeredGravityFlips?.has(gfKey) ?? false) ||
+          (hasCeilingExit && gf.row > minCeilingExitRow));
+      this.drawGravityFlip(ctx, gf, showHint, opts.frameTime);
     }
     for (const rz of activeSim.reverseZones) {
       if (rz.col < minVisCol || rz.col > maxVisCol) continue;
@@ -1437,13 +1470,40 @@ export class GameRenderer {
     );
   }
 
-  private drawGravityFlip(ctx: CanvasRenderingContext2D, gf: GravityFlipState): void {
-    if (gf.pulseTicks <= 0) return;
-
+  private drawGravityFlip(
+    ctx: CanvasRenderingContext2D,
+    gf: GravityFlipState,
+    showDiegeticHint = false,
+    time = 0,
+  ): void {
     const x = gf.col * TILE_SIZE;
     const y = gf.row * TILE_SIZE;
     const cx = x + TILE_SIZE * 0.5;
     const cy = y + TILE_SIZE * 0.5;
+
+    // Diegetic floating dust-particle shimmer (alpha 0.22) ONLY after 3+ deaths or X-Ray
+    // on previously discovered or ceiling-exit mandatory gravity flips — zero UI arrows!
+    if (showDiegeticHint) {
+      const floatUp = gf.row >= 4;
+      const dir = floatUp ? -1 : 1;
+      ctx.save();
+      ctx.fillStyle = '#38bdf8';
+      for (let i = 0; i < 4; i++) {
+        const phase = ((time * 0.00055 + i * 0.27 + (gf.col * 0.13 + gf.row * 0.19)) % 1 + 1) % 1;
+        const px = x + 10 + ((i * 11 + gf.col * 5) % (TILE_SIZE - 20)) + Math.sin(time * 0.002 + i * 2.1) * 2.5;
+        const travel = (phase - 0.5) * (TILE_SIZE - 12) * dir;
+        const py = cy + travel;
+        const edgeFade = Math.sin(phase * Math.PI);
+        ctx.globalAlpha = 0.22 * edgeFade;
+        ctx.beginPath();
+        ctx.arc(px, py, i % 2 === 0 ? 1.8 : 1.35, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    if (gf.pulseTicks <= 0) return;
+
     const prog = 1 - gf.pulseTicks / 24;
     const alpha = Math.max(0, 1 - prog);
 
@@ -2628,9 +2688,7 @@ export class GameRenderer {
     const pTop = p.y - 16 + bob;
     const moveText = !cue.isTouch
       ? '← → MOVE  •  SPACE JUMP'
-      : cue.touchMode === 'onethumb'
-        ? 'TAP RIGHT JUMP • HOLD LEFT BRAKE'
-        : '◀ ▶ MOVE  •  JUMP';
+      : '◀ ▶ MOVE  •  JUMP';
 
     ctx.save();
     ctx.font = '800 11px "JetBrains Mono", monospace';

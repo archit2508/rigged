@@ -22,6 +22,12 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Daily Rigged Room pointers keyed by YYYY-MM-DD — public read, admin write
+    match /dailyRooms/{dateIso} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // User profile & private per-room progress
     match /users/{uid} {
       allow read, write: if isOwner(uid);
@@ -46,7 +52,13 @@ service cloud.firestore {
         && request.resource.data.payloadV2 is string
         && request.resource.data.payloadV2.size() <= 256;
 
-      allow update, delete: if isOwner(resource.data.authorUid);
+      allow update: if isOwner(resource.data.authorUid)
+        || (isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'totalAttempts', 'totalClears', 'clearRate', 'playsCount', 'clearsCount', 'deathsCount'
+          ]));
+
+      allow delete: if isOwner(resource.data.authorUid);
 
       // Human Fail-Reel runs (compact RLE-encoded 3-bit input streams)
       match /runs/{runId} {

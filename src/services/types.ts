@@ -88,6 +88,22 @@ export interface PublishRoomResult {
   source: 'local' | 'cloud';
 }
 
+export type CommunitySort = 'featured' | 'hardest' | 'newest';
+
+export interface CommunityRoomSummary {
+  code: string;
+  name: string;
+  authorUid: string;
+  authorHandle: string;
+  payload: string;
+  totalAttempts: number;
+  totalClears: number;
+  clearRate: number; // 0..100 integer
+  createdAt: number;
+  isFeatured?: boolean;
+  dailyDate?: string; // e.g. "2026-11-22"
+}
+
 export interface HumanRunRecord {
   id: string;
   roomCode: string;
@@ -118,7 +134,9 @@ export interface AuthService {
   signInWithGoogle(): Promise<UserProfile>;
   signInWithEmail(email: string, password: string): Promise<UserProfile>;
   signUpWithEmail(email: string, password: string, displayName?: string): Promise<UserProfile>;
+  sendPasswordReset(email: string): Promise<void>;
   signOut(): Promise<void>;
+  deleteAccount(): Promise<void>;
   onAuthStateChanged(listener: (user: UserProfile | null) => void): () => void;
 }
 
@@ -132,6 +150,8 @@ export interface RoomRepository {
   getRoomByCode(code: string): Promise<RoomData | null>;
   listMyPublishedRooms(): Promise<InboxRoomRecord[]>;
   deleteMyRoom(code: string): Promise<void>;
+  listCommunityRooms(sort: CommunitySort, limit?: number): Promise<CommunityRoomSummary[]>;
+  getDailyRoom(dateIso: string): Promise<CommunityRoomSummary | null>;
 }
 
 export interface RunRepository {

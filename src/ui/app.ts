@@ -5,7 +5,7 @@ import {
   simulateBlindVictims,
   type FailReelSummary,
 } from '../engine/bots.ts';
-import { InputController, type TouchControlMode } from '../engine/input.ts';
+import { InputController } from '../engine/input.ts';
 import { GameRenderer, type GhostRenderFrame } from '../engine/renderer.ts';
 import { Simulation, getDelayedSpikeDir, tileIndex } from '../engine/simulation.ts';
 import {
@@ -19,6 +19,7 @@ import {
   Tile,
   WORLD_HEIGHT,
   WORLD_WIDTH,
+  type CheckpointSnapshot,
   type DeathCause,
   type DeathSplat,
   type InboxCategory,
@@ -28,30 +29,43 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
+import { getLocalDateIso } from '../levels/communityPool.ts';
+import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
+  buildLevelShareUrl,
   buildShareLinkOrCode,
   decodeRoomPayload,
   encodeRoomPayload,
   isShareableHttpUrl,
   parseImportedRoomInput,
+  parseLevelParamFromUrl,
 } from '../levels/codec.ts';
-import { getPlatformBridge } from '../platform/bridge.ts';
+import {
+  computeRoomNemesisTrap,
+  renderRageScorecardPng,
+  type ScorecardData,
+} from './scorecard.ts';
+import { getPlatformBridge, isNativeAndroidPlatform } from '../platform/bridge.ts';
 import { formatAuthError } from '../services/authErrors.ts';
 import { getBackendServices } from '../services/localAdapter.ts';
-import type { UserProfile } from '../services/types.ts';
+import type { CommunityRoomSummary, CommunitySort, UserProfile } from '../services/types.ts';
 import {
   clearClearedBootcampIds,
   deleteInboxRoom,
   getUnreadInboxCount,
+  isCommunityRoomCleared,
+  isDailyRoomCleared,
   isProPackUnlocked,
   loadAllLevelStats,
   loadInboxRooms,
   markChallengeCleared,
+  markCommunityRoomCleared,
+  markDailyRoomCleared,
   markInboxCategoryRead,
   markInboxRoomRead,
+  markViralChallengeShared,
   recordIncomingChallenge,
   recordLevelBestStats,
-  setProPackUnlocked,
   upsertInboxRoom,
 } from '../storage/inbox.ts';
 import {
@@ -72,6 +86,9 @@ const TIP_FIRST_DEATH_KEY = 'rigged_tip_first_death_v1';
 const SAVE_PROGRESS_PROMPT_KEY = 'rigged_save_prompt_seen_v1';
 const SAVE_PROGRESS_MILESTONE = 4;
 
+/** Custom zero-asset RIGGED vector camera icon matching the game's warm-cream & dark-ink style. */
+const RIGGED_CAMERA_ICON_SVG = `<svg class="rigged-camera-icon" aria-hidden="true" viewBox="0 0 28 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M8.5 7 L10.2 3.3 C10.5 2.7 11 2.4 11.7 2.4 H15.3 C16 2.4 16.5 2.7 16.8 3.3 L18.5 7 Z" fill="#6b5548" stroke="#1d1714" stroke-width="2.1" stroke-linejoin="round"/><rect x="2.2" y="6.6" width="21.6" height="15.2" rx="3.8" fill="#f3e9d7" stroke="#1d1714" stroke-width="2.2"/><path d="M3.4 18.2 H22.6 V18.8 C22.6 20.1 21.6 20.7 20.3 20.7 H5.7 C4.4 20.7 3.4 20.1 3.4 18.8 Z" fill="#dec8a6"/><circle cx="6.2" cy="10.4" r="1.35" fill="#f95738" stroke="#1d1714" stroke-width="0.9"/><circle cx="13.4" cy="14.2" r="4.9" fill="#1d1714"/><circle cx="13.4" cy="14.2" r="2.7" fill="#3a2f2a"/><circle cx="13.4" cy="14.2" r="1.3" fill="#1d1714"/><circle cx="11.9" cy="12.7" r="1.05" fill="#ffffff"/><path d="M23.2 0.7 L24.3 3.6 L27.3 4.6 L24.3 5.6 L23.2 8.5 L22.1 5.6 L19.1 4.6 L22.1 3.6 Z" fill="#fde047" stroke="#1d1714" stroke-width="1.15" stroke-linejoin="round"/></svg>`;
+
 export class RiggedApp {
   private root: HTMLElement;
   private canvas!: HTMLCanvasElement;
@@ -90,13 +107,26 @@ export class RiggedApp {
   private currentInputs: number[] = [];
   private failedRuns: RecordedRun[] = [];
   private ghostSims: Simulation[] = [];
+  private fasterClearRuns: RecordedRun[] = [];
+  private fasterRunsRequestToken = 0;
+  private watchingFasterRuns = false;
+  private activeCommunityMeta: CommunityRoomSummary | null = null;
   private showGhosts = true;
 
   private splats: DeathSplat[] = [];
   private smearedAnvils = new Set<string>();
   private activeCheckpoint: { col: number; row: number } | null = null;
+  private activeCheckpointSnapshot: CheckpointSnapshot | null = null;
   private activatedCheckpoints = new Set<string>();
+  private triggeredGravityFlips = new Set<string>();
   private deathsInRoom = 0;
+  private roomDeathCauses: Partial<Record<DeathCause, number>> = {};
+  private lastScorecardSnapshot: ScorecardData | null = null;
+  private scorecardOpen = false;
+  private scorecardPreviewUrl: string | null = null;
+  private scorecardPreviewBlob: Blob | null = null;
+  private scorecardPreviewMeta: { filename: string; text: string; url?: string } | null = null;
+  private levelClearPillTimer = 0;
   private hitStopCountdown = 0;
   private pendingDeathBurst: { x: number; y: number; cause: DeathCause } | null = null;
   private respawnCountdown = 0;
@@ -145,8 +175,17 @@ export class RiggedApp {
   private pendingLayoutIndex = 0;
   private levelsOpen = false;
   private activeChapterSlug = 'bootcamp';
+  private communityOpen = false;
+  private communitySort: CommunitySort = 'featured';
+  private communityRooms: CommunityRoomSummary[] = [];
+  private communityCache: Partial<Record<CommunitySort, CommunityRoomSummary[]>> = {};
+  private communityRequestToken = 0;
+  private communityLoading = false;
+  private dailyRoomSummary: CommunityRoomSummary | null = null;
   private proModalOpen = false;
   private settingsOpen = false;
+  private privacyOpen = false;
+  private deleteAccountConfirmPending = false;
   private accountOpen = false;
   private accountBusy = false;
   private accountPromptMode: 'standard' | 'milestone' = 'standard';
@@ -192,7 +231,6 @@ export class RiggedApp {
     btnPauseRestart: HTMLButtonElement;
     btnPauseLevels: HTMLButtonElement;
     btnPauseHowTo: HTMLButtonElement;
-    btnPauseTouchMode: HTMLButtonElement;
     btnPauseGhosts: HTMLButtonElement;
     btnPauseSound: HTMLButtonElement;
     btnPauseHome: HTMLButtonElement;
@@ -242,16 +280,14 @@ export class RiggedApp {
     btnReelShorts: HTMLButtonElement;
     touchDock: HTMLElement;
     classicPad: HTMLElement;
-    oneThumbPad: HTMLElement;
-    oneThumbDirBadge: HTMLElement;
-    btnModeClassic: HTMLButtonElement;
-    btnModeOneThumb: HTMLButtonElement;
     publishModal: HTMLElement;
     publishCode: HTMLElement;
     publishUrlInput: HTMLInputElement;
     publishDesc: HTMLElement;
     btnCopyLink: HTMLButtonElement;
     bootcampCompleteModal: HTMLElement;
+    bootcampCompleteEyebrow: HTMLElement;
+    bootcampCompleteTitle: HTMLElement;
     bootcampCompleteStats: HTMLElement;
     importModal: HTMLElement;
     importCodeInput: HTMLTextAreaElement;
@@ -263,7 +299,24 @@ export class RiggedApp {
     inboxChallengesBadge: HTMLElement;
     inboxBuildsBadge: HTMLElement;
     challengeWinBanner: HTMLElement;
+    challengeWinEyebrow: HTMLElement;
+    challengeWinTitle: HTMLElement;
     challengeWinText: HTMLElement;
+    challengeWinStatTime: HTMLElement;
+    challengeWinStatDeaths: HTMLElement;
+    btnWatchFasterRuns: HTMLButtonElement;
+    btnShareScorecardWin: HTMLButtonElement;
+    btnBuildFromWin: HTMLButtonElement;
+    btnHomeFromWin: HTMLButtonElement;
+    levelClearPill: HTMLElement;
+    levelClearPillText: HTMLElement;
+    btnShareLevelClear: HTMLButtonElement;
+    btnPublishScorecard: HTMLButtonElement;
+    btnBootcampScorecard: HTMLButtonElement;
+    scorecardModal: HTMLElement;
+    scorecardPreviewImg: HTMLImageElement;
+    btnScorecardShare: HTMLButtonElement;
+    btnScorecardCopy: HTMLButtonElement;
     toast: HTMLElement;
     stageWrap: HTMLElement;
     btnPrevRoom: HTMLButtonElement;
@@ -275,12 +328,23 @@ export class RiggedApp {
     splashTagline: HTMLElement;
     btnSplashSettings: HTMLButtonElement;
     btnSplashLevels: HTMLButtonElement;
+    btnSplashCommunity: HTMLButtonElement;
+    splashDailyBanner: HTMLElement;
+    dailyBannerEyebrow: HTMLElement;
+    dailyBannerStats: HTMLElement;
+    btnSplashDaily: HTMLButtonElement;
     levelsModal: HTMLElement;
     levelsProgressPill: HTMLElement;
     levelsChapterTabs: HTMLElement;
     levelsChapterDesc: HTMLElement;
     btnLevelsUnlockPro: HTMLButtonElement;
     levelsGrid: HTMLElement;
+    communityModal: HTMLElement;
+    btnCommunityTabFeatured: HTMLButtonElement;
+    btnCommunityTabHardest: HTMLButtonElement;
+    btnCommunityTabNewest: HTMLButtonElement;
+    communityList: HTMLElement;
+    btnCommunityBuild: HTMLButtonElement;
     proModal: HTMLElement;
     btnProToggle: HTMLButtonElement;
     btnProTeaser: HTMLButtonElement;
@@ -292,6 +356,9 @@ export class RiggedApp {
     settingsAccountName: HTMLElement;
     settingsAccountSub: HTMLElement;
     btnSettingsSignOut: HTMLButtonElement;
+    btnSettingsDeleteAccount: HTMLButtonElement;
+    btnSettingsPrivacy: HTMLButtonElement;
+    privacyModal: HTMLElement;
     accountModal: HTMLElement;
     accountEyebrow: HTMLElement;
     accountTitle: HTMLElement;
@@ -311,6 +378,9 @@ export class RiggedApp {
     authNameInput: HTMLInputElement;
     authEmailInput: HTMLInputElement;
     authPasswordInput: HTMLInputElement;
+    btnAuthTogglePassword: HTMLButtonElement;
+    btnAuthForgot: HTMLButtonElement;
+    accountInfo: HTMLElement;
     btnAuthEmailSubmit: HTMLButtonElement;
     btnAccountLater: HTMLButtonElement;
     btnAccountContinue: HTMLButtonElement;
@@ -359,13 +429,26 @@ export class RiggedApp {
     this.bindUIEvents();
 
     const urlRoom = this.tryLoadRoomFromUrl();
+    const urlLevelId = urlRoom ? null : this.tryLoadLevelIdFromUrl();
     if (urlRoom) {
       this.pendingChallengeRoom = urlRoom;
       recordIncomingChallenge(urlRoom, encodeRoomPayload(urlRoom.tiles, urlRoom.name), true);
     }
 
     this.updateInboxBadge();
-    this.openSplash();
+    if (urlLevelId) {
+      const targetIdx = this.getBootcampRooms().findIndex(
+        (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
+      );
+      if (targetIdx >= 0 && !this.isRoomLocked(this.getBootcampRooms()[targetIdx])) {
+        getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
+        this.startBootcampRoom(targetIdx);
+      } else {
+        this.openSplash();
+      }
+    } else {
+      this.openSplash();
+    }
     this.playBootSplash();
     this.bootstrapServices();
     this.startLoop();
@@ -383,6 +466,7 @@ export class RiggedApp {
     });
     void services.auth.ensureSignedIn().catch(() => undefined);
     void this.contentStore.refreshFromRemote(services.content).catch(() => undefined);
+    void this.refreshDailyRoomBanner();
   }
 
   private async syncCloudUserData(): Promise<void> {
@@ -418,20 +502,28 @@ export class RiggedApp {
     }
   }
 
+  private tryLoadLevelIdFromUrl(): string | null {
+    try {
+      return parseLevelParamFromUrl(window.location.search);
+    } catch {
+      return null;
+    }
+  }
+
   private mountDOM(): void {
     this.root.innerHTML = `
       <div class="app-shell" id="app-shell">
         <!-- 1.5s Branded Anvil-Drop Boot Splash (fades seamlessly from Android dark launch) -->
         <div class="boot-splash" id="boot-splash" aria-hidden="true">
           <div class="boot-splash-inner">
-            <div class="boot-stamp">HurdleFair</div>
+            <div class="boot-stamp">RIGGED</div>
             <div class="boot-impact-line"></div>
             <div class="boot-sub">TRUST NOTHING.</div>
           </div>
         </div>
 
         <!-- Full-Screen Living Home / Title Screen (100vw × 100dvh) -->
-        <section class="splash-screen hidden" id="splash-screen" aria-label="Welcome to HurdleFair">
+        <section class="splash-screen hidden" id="splash-screen" aria-label="Welcome to RIGGED">
           <div class="home-bg-stage" aria-hidden="true">
             <canvas id="home-attract-canvas" width="${WORLD_WIDTH}" height="${WORLD_HEIGHT}"></canvas>
             <div class="home-scrim-top"></div>
@@ -439,10 +531,19 @@ export class RiggedApp {
           </div>
 
           <div class="home-hud-overlay">
+            <!-- Top-Left Daily Trap Card -->
+            <div class="splash-daily-banner hidden" id="splash-daily-banner">
+              <div class="daily-banner-copy">
+                <span class="daily-banner-eyebrow" id="daily-banner-eyebrow">🔥 DAILY TRAP</span>
+                <span class="daily-banner-stats" id="daily-banner-stats">Loading today's trap…</span>
+              </div>
+              <button class="tool-btn daily-play-btn" id="btn-splash-daily" type="button">▶ PLAY DAILY</button>
+            </div>
+
             <!-- Top Bar: Title Stamp (Center), Settings + Build/Inbox/Load Stack (Right) -->
             <div class="home-title-center">
               <span class="splash-eyebrow" id="splash-eyebrow">TRUST NOTHING.</span>
-              <h1 class="splash-logo">HurdleFair</h1>
+              <h1 class="splash-logo">RIGGED</h1>
               <p class="splash-tagline hidden" id="splash-tagline"></p>
             </div>
 
@@ -451,6 +552,10 @@ export class RiggedApp {
               <button class="home-stack-btn" id="btn-splash-levels" type="button">
                 <span class="stack-icon">🗺️</span>
                 <span class="stack-label">LEVELS</span>
+              </button>
+              <button class="home-stack-btn" id="btn-splash-community" type="button">
+                <span class="stack-icon">🌍</span>
+                <span class="stack-label">COMMUNITY</span>
               </button>
               <button class="home-stack-btn" id="btn-splash-build" type="button">
                 <span class="stack-icon">🛠️</span>
@@ -500,7 +605,7 @@ export class RiggedApp {
           <!-- Minimal Focused Top HUD (Desktop & Portrait) -->
           <header class="hud-bar">
             <div class="hud-left">
-              <div class="brand-tag" title="HurdleFair — Troll-Room Platformer">HurdleFair</div>
+              <div class="brand-tag" title="RIGGED — Troll-Room Platformer">RIGGED</div>
               <div class="room-switcher">
                 <button class="icon-btn mini" id="btn-prev-room" aria-label="Previous level" title="Previous Level">◀</button>
                 <span class="hud-chip room-chip" id="hud-room">LEVEL 01</span>
@@ -530,14 +635,6 @@ export class RiggedApp {
             <button class="banner-btn" id="btn-back-edit">← Edit</button>
           </div>
 
-          <div class="context-banner win-banner hidden" id="challenge-win-banner">
-            <span id="challenge-win-text">CHALLENGE CLEARED!</span>
-            <div class="banner-actions">
-              <button class="banner-btn" id="btn-replay-challenge">Replay</button>
-              <button class="banner-btn accent" id="btn-build-from-win">Build Trap</button>
-            </div>
-          </div>
-
           <!-- Playfield Stage -->
           <main class="stage-area">
             <div class="room-caption-row">
@@ -547,6 +644,12 @@ export class RiggedApp {
 
             <div class="stage-wrap" id="stage-wrap">
               <canvas id="game-canvas" width="${WORLD_WIDTH}" height="${WORLD_HEIGHT}"></canvas>
+
+              <!-- Quick 1-Tap Level Clear Scorecard Pill (non-blocking arcade flow!) -->
+              <div class="level-clear-pill hidden" id="level-clear-pill">
+                <span class="level-clear-pill-text" id="level-clear-pill-text">🏆 0-DEATH CLEAR!</span>
+                <button class="banner-btn accent" id="btn-share-level-clear" type="button">${RIGGED_CAMERA_ICON_SVG}<span>Share Scorecard</span></button>
+              </div>
 
               <!-- Mercy Escape Hatch (subtle non-intrusive pill after 6 deaths) -->
               <div class="xray-float hidden" id="xray-bar">
@@ -599,10 +702,6 @@ export class RiggedApp {
             <!-- Responsive Multi-Touch Overlay -->
             <section class="touch-dock hidden" id="touch-dock" aria-label="Touch Controls">
               <div class="touch-mode-row">
-                <div class="segmented" role="tablist" aria-label="Touch Control Mode">
-                  <button class="seg-btn is-active" id="btn-mode-classic" role="tab">Classic Pad</button>
-                  <button class="seg-btn" id="btn-mode-onethumb" role="tab">One-Thumb</button>
-                </div>
                 <button class="touch-restart-btn" id="btn-touch-restart" aria-label="Restart Room">↻ Restart</button>
               </div>
 
@@ -612,17 +711,6 @@ export class RiggedApp {
                   <button class="pad-btn dir-btn" id="pad-right" aria-label="Move Right">▶</button>
                 </div>
                 <button class="pad-btn jump-btn" id="pad-jump" aria-label="Jump">JUMP</button>
-              </div>
-
-              <div class="onethumb-pad hidden" id="onethumb-pad">
-                <button class="pad-btn brake-btn" id="pad-brake">
-                  <span class="pad-main">BRAKE / FLIP</span>
-                  <span class="pad-sub" id="onethumb-dir-badge">AUTO-RUN ▶</span>
-                </button>
-                <button class="pad-btn onethumb-jump-btn" id="pad-onethumb-jump">
-                  <span class="pad-main">TAP TO JUMP</span>
-                  <span class="pad-sub">Hold for higher jump</span>
-                </button>
               </div>
             </section>
           </main>
@@ -649,7 +737,6 @@ export class RiggedApp {
                 <button class="tool-btn pause-toggle-btn" id="btn-pause-howto" type="button">? How to Play</button>
                 <button class="tool-btn pause-toggle-btn" id="btn-pause-ghosts" type="button">👻 Ghosts: ON</button>
                 <button class="tool-btn pause-toggle-btn" id="btn-pause-sound" type="button">🔊 Sound: ON</button>
-                <button class="tool-btn pause-toggle-btn" id="btn-pause-touch-mode" type="button">🎮 Classic Pad</button>
               </div>
               <button class="tool-btn pause-home-btn" id="btn-pause-home" type="button">🏠 Return to Home Screen</button>
             </div>
@@ -671,6 +758,7 @@ export class RiggedApp {
             <button class="big-victim-cta" id="btn-run-victims">💀 Run 6 Blind Victims (Simulate Traffic)</button>
 
             <div class="modal-footer-btns">
+              <button class="tool-btn" id="btn-publish-scorecard" type="button">${RIGGED_CAMERA_ICON_SVG}<span>Share Scorecard</span></button>
               <button class="tool-btn" id="btn-play-published">▶ Play Challenge</button>
               <button class="tool-btn" id="btn-edit-published">✏️ Edit More</button>
               <button class="tool-btn" id="btn-close-publish">Close</button>
@@ -678,16 +766,79 @@ export class RiggedApp {
           </div>
         </div>
 
-        <!-- Bootcamp Complete Celebration Modal (End of Room 06) -->
+        <!-- Campaign Complete Celebration Modal (End of Final Level) -->
         <div class="modal-backdrop hidden" id="bootcamp-complete-modal" role="dialog" aria-modal="true" aria-labelledby="bootcamp-complete-title">
           <div class="modal-card bootcamp-complete-card">
-            <div class="modal-eyebrow">BOOTCAMP CLEARED • 6/6 ROOMS</div>
-            <h2 id="bootcamp-complete-title" class="modal-title">🎉 You Survived HurdleFair!</h2>
-            <p class="modal-desc" id="bootcamp-complete-stats">All 6 Double-Cross rooms defeated. Think you can build something even nastier?</p>
+            <div class="modal-eyebrow" id="bootcamp-complete-eyebrow">CAMPAIGN COMPLETE • 24/24 LEVELS</div>
+            <h2 id="bootcamp-complete-title" class="modal-title">👑 You Conquered RIGGED!</h2>
+            <p class="modal-desc" id="bootcamp-complete-stats">All 24 levels across 4 chapters beaten! Think you can build something even nastier?</p>
             <button class="big-victim-cta bootcamp-build-cta" id="btn-bootcamp-build" type="button">🛠️ Build Your Own Trap Room</button>
             <div class="bootcamp-complete-row">
-              <button class="tool-btn" id="btn-bootcamp-replay" type="button">↻ Replay Bootcamp</button>
+              <button class="tool-btn" id="btn-bootcamp-scorecard" type="button">${RIGGED_CAMERA_ICON_SVG}<span>Share Scorecard</span></button>
+              <button class="tool-btn" id="btn-bootcamp-replay" type="button">🗺️ All Levels</button>
               <button class="tool-btn" id="btn-bootcamp-home" type="button">🏠 Home Screen</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Challenge / Daily / Community Cleared Celebration Dialog -->
+        <div class="modal-backdrop hidden" id="challenge-win-banner" role="dialog" aria-modal="true" aria-labelledby="challenge-win-title">
+          <div class="modal-card challenge-win-card">
+            <div class="challenge-win-header">
+              <div class="challenge-win-hero" aria-hidden="true">
+                <div class="challenge-win-halo"></div>
+                <div class="challenge-win-confetti">
+                  <span class="win-confetti c1"></span>
+                  <span class="win-confetti c2"></span>
+                  <span class="win-confetti c3"></span>
+                  <span class="win-confetti c4"></span>
+                  <span class="win-confetti c5"></span>
+                  <span class="win-confetti c6"></span>
+                  <span class="win-confetti c7"></span>
+                  <span class="win-confetti c8"></span>
+                </div>
+                <svg class="challenge-win-crest" viewBox="0 0 72 72" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <!-- Emerald Exit Door Arch -->
+                  <path d="M14 29 C14 14.5 23.5 7 36 7 C48.5 7 58 14.5 58 29 V62 H14 Z" fill="#14532d" stroke="#1d1714" stroke-width="4" stroke-linejoin="round"/>
+                  <path d="M20 30 C20 19.5 26.8 13.5 36 13.5 C45.2 13.5 52 19.5 52 30 V57 H20 Z" fill="#22c55e"/>
+                  <!-- Happy Hero Cube safely inside the doorway -->
+                  <rect x="23" y="30" width="26" height="26" rx="5.5" fill="#f95738" stroke="#1d1714" stroke-width="3.4"/>
+                  <path d="M29.5 40.5 Q32 37.2 34.5 40.5" stroke="#1d1714" stroke-width="2.6" stroke-linecap="round"/>
+                  <path d="M37.5 40.5 Q40 37.2 42.5 40.5" stroke="#1d1714" stroke-width="2.6" stroke-linecap="round"/>
+                  <path d="M32 46.5 Q36 50.2 40 46.5" stroke="#1d1714" stroke-width="2.6" stroke-linecap="round"/>
+                  <!-- Gold victory sparkles -->
+                  <path d="M10 15 L12 19.5 L16.5 21.5 L12 23.5 L10 28 L8 23.5 L3.5 21.5 L8 19.5 Z" fill="#fde047" stroke="#1d1714" stroke-width="1.5" stroke-linejoin="round"/>
+                  <path d="M62 11 L63.5 14.5 L67 16 L63.5 17.5 L62 21 L60.5 17.5 L57 16 L60.5 14.5 Z" fill="#fde047" stroke="#1d1714" stroke-width="1.4" stroke-linejoin="round"/>
+                </svg>
+              </div>
+              <div class="challenge-win-heading">
+                <div class="modal-eyebrow challenge-win-eyebrow" id="challenge-win-eyebrow">⚔️ CHALLENGE CLEARED</div>
+                <h2 id="challenge-win-title" class="modal-title challenge-win-title">Room Cleared!</h2>
+                <p class="modal-desc challenge-win-desc" id="challenge-win-text">Cleared cleanly!</p>
+              </div>
+            </div>
+
+            <div class="challenge-win-stats">
+              <div class="challenge-win-stat s1">
+                <span class="challenge-win-stat-label">TIME</span>
+                <strong class="challenge-win-stat-value" id="challenge-win-stat-time">0.00s</strong>
+              </div>
+              <div class="challenge-win-stat s2">
+                <span class="challenge-win-stat-label">DEATHS</span>
+                <strong class="challenge-win-stat-value" id="challenge-win-stat-deaths">0</strong>
+              </div>
+            </div>
+
+            <div class="challenge-win-actions">
+              <div class="challenge-win-primary-row">
+                <button class="big-victim-cta challenge-win-share-cta" id="btn-share-scorecard-win" type="button">${RIGGED_CAMERA_ICON_SVG}<span>Share Scorecard</span></button>
+                <button class="tool-btn challenge-win-faster-btn hidden" id="btn-watch-faster-runs" type="button">👻 Faster Runs</button>
+              </div>
+              <div class="challenge-win-secondary-row">
+                <button class="tool-btn" id="btn-replay-challenge" type="button">↻ Replay</button>
+                <button class="tool-btn hidden" id="btn-build-from-win" type="button">🛠️ Build Trap</button>
+                <button class="tool-btn challenge-win-home-btn" id="btn-home-from-win" type="button">🏠 Home</button>
+              </div>
             </div>
           </div>
         </div>
@@ -717,19 +868,44 @@ export class RiggedApp {
           </div>
         </div>
 
-        <!-- Devil Pack (Paid Pro) Unlock Modal -->
+        <!-- Community Traps Feed Modal -->
+        <div class="modal-backdrop hidden" id="community-modal" role="dialog" aria-modal="true" aria-labelledby="community-title">
+          <div class="modal-card community-modal-card">
+            <div class="guide-header">
+              <div>
+                <div class="modal-eyebrow">INFINITE USER TRAPS</div>
+                <h2 id="community-title" class="modal-title">🌍 Community Traps</h2>
+              </div>
+              <button class="icon-btn" id="btn-close-community" aria-label="Close Community" type="button">✕</button>
+            </div>
+
+            <div class="segmented community-tabs" role="tablist" aria-label="Sort community traps">
+              <button class="seg-btn is-active" id="btn-community-tab-featured" role="tab" aria-selected="true" type="button">⭐ Featured</button>
+              <button class="seg-btn" id="btn-community-tab-hardest" role="tab" aria-selected="false" type="button">💀 Brutal</button>
+              <button class="seg-btn" id="btn-community-tab-newest" role="tab" aria-selected="false" type="button">🆕 Newest</button>
+            </div>
+
+            <div class="community-list" id="community-list"></div>
+
+            <div class="community-footer">
+              <button class="big-victim-cta community-build-cta" id="btn-community-build" type="button">+ Build Your Own Trap</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Devil Pack Unlock Modal (Viral 1-Challenge Share Unlock) -->
         <div class="modal-backdrop hidden" id="pro-modal" role="dialog" aria-modal="true" aria-labelledby="pro-title">
           <div class="modal-card pro-modal-card">
             <div class="guide-header">
               <div>
-                <div class="modal-eyebrow">HURDLEFAIR PRO • DEVIL PACK</div>
+                <div class="modal-eyebrow">RIGGED • DEVIL PACK</div>
                 <h2 id="pro-title" class="modal-title">😈 Unlock Devil Pack</h2>
               </div>
               <button class="icon-btn" id="btn-close-pro" aria-label="Close Devil Pack" type="button">✕</button>
             </div>
 
             <p class="modal-desc">
-              Ready for the nastiest stages in HurdleFair? Unlock all <strong>extreme 20–30s multi-checkpoint gauntlets</strong> built to break speedrunners.
+              Ready for the nastiest stages in RIGGED? Share <strong>1 challenge</strong> with a friend to unlock all <strong>extreme 20–30s multi-checkpoint gauntlets</strong> free!
             </p>
 
             <ul class="guide-bullets pro-perks-list">
@@ -739,7 +915,7 @@ export class RiggedApp {
             </ul>
 
             <div class="pro-actions">
-              <button class="splash-cta primary pause-primary-btn" id="btn-pro-toggle" type="button">🔓 Preview Unlock (Beta)</button>
+              <button class="splash-cta primary pause-primary-btn" id="btn-pro-toggle" type="button">📤 Share 1 Challenge to Unlock Free</button>
               <button class="tool-btn settings-row-btn" id="btn-pro-teaser" type="button">▶ Play Level 19 Free Teaser</button>
             </div>
           </div>
@@ -750,7 +926,7 @@ export class RiggedApp {
           <div class="modal-card settings-modal-card">
             <div class="guide-header">
               <div>
-                <div class="modal-eyebrow">HURDLEFAIR</div>
+                <div class="modal-eyebrow">RIGGED</div>
                 <h2 id="settings-title" class="modal-title">Settings</h2>
               </div>
               <button class="icon-btn" id="btn-close-settings" aria-label="Close Settings" type="button">✕</button>
@@ -764,14 +940,49 @@ export class RiggedApp {
                 <button class="tool-btn settings-row-btn" id="btn-settings-signin" type="button">☁️ Sign In / Save Progress</button>
               </div>
 
-              <!-- Signed-in user view ONLY: account summary + Sign Out -->
+              <!-- Signed-in user view ONLY: account summary + Sign Out + Account Deletion -->
               <div class="settings-account-block hidden" id="settings-signedin-section">
                 <div class="settings-user-strip">
                   <strong id="settings-account-name">Player</strong>
                   <span id="settings-account-sub">Cloud synced</span>
                 </div>
                 <button class="tool-btn danger-outline-btn settings-row-btn" id="btn-settings-signout" type="button">Sign Out</button>
+                <button class="tool-btn settings-delete-btn settings-row-btn" id="btn-settings-delete-account" type="button">🗑️ Delete Account</button>
               </div>
+
+              <button class="tool-btn settings-row-btn settings-privacy-link" id="link-settings-privacy" type="button">📄 Privacy Policy &amp; Data</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- In-App Privacy Policy & Data Deletion Modal (returns straight to Home without restarting) -->
+        <div class="modal-backdrop hidden" id="privacy-modal" role="dialog" aria-modal="true" aria-labelledby="privacy-title">
+          <div class="modal-card privacy-modal-card">
+            <div class="guide-header">
+              <div>
+                <div class="modal-eyebrow">RIGGED • PRIVACY</div>
+                <h2 id="privacy-title" class="modal-title">Privacy Policy &amp; Data</h2>
+              </div>
+              <button class="icon-btn" id="btn-close-privacy" aria-label="Close Privacy Policy" type="button">✕</button>
+            </div>
+            <div class="privacy-modal-body">
+              <p><strong>Effective Date:</strong> November 23, 2026</p>
+              <p><strong>RIGGED</strong> collects only the minimum information needed to save your progress and power community trap rooms.</p>
+              <h3>1. Information We Collect</h3>
+              <ul>
+                <li><strong>Guest &amp; Optional Account Info:</strong> Playing as a Guest requires no email or personal details and uses an anonymous player identifier. If you optionally create an account to sync across devices, we store your email address and chosen display name.</li>
+                <li><strong>Gameplay &amp; Custom Rooms:</strong> Cleared levels, best times, verified custom rooms you publish, and compact gameplay replays for community rooms.</li>
+                <li><strong>Local Device Storage:</strong> Sound preferences, local inbox history, and offline progress stored directly on your device.</li>
+              </ul>
+              <h3>2. How We Use Information</h3>
+              <p>We use your information solely to save and sync your progress, display community trap rooms and clear rates, and verify custom rooms. Account and gameplay data is securely stored using industry-standard cloud infrastructure. We do <strong>not</strong> sell your personal data or run third-party ad trackers.</p>
+              <h3>3. Deleting Your Account &amp; Data</h3>
+              <p>Open <strong>⚙️ Settings</strong> on the Home Screen, tap <strong>Delete Account</strong>, and confirm to permanently remove your account, profile details, and saved cloud progress immediately. You can also uninstall the app or clear site data to erase local guest data.</p>
+              <h3>4. Children's Privacy</h3>
+              <p>RIGGED does not knowingly collect personal information from children under 13 without parental consent. Guest play requires no email or personal details.</p>
+            </div>
+            <div class="privacy-modal-footer">
+              <button class="tool-btn primary-accent" id="btn-privacy-back" type="button">← Back to RIGGED</button>
             </div>
           </div>
         </div>
@@ -835,16 +1046,35 @@ export class RiggedApp {
                     autocomplete="email"
                     required
                   />
-                  <input
-                    type="password"
-                    id="auth-password-input"
-                    class="auth-input"
-                    placeholder="Password (min 6 characters)"
-                    autocomplete="current-password"
-                    minlength="6"
-                    required
-                  />
+                  <div class="auth-password-wrap">
+                    <input
+                      type="password"
+                      id="auth-password-input"
+                      class="auth-input auth-password-input"
+                      placeholder="Password (min 6 characters)"
+                      autocomplete="current-password"
+                      minlength="6"
+                      required
+                    />
+                    <button
+                      type="button"
+                      id="btn-auth-toggle-password"
+                      class="auth-password-toggle"
+                      aria-label="Show password"
+                      aria-pressed="false"
+                      title="Show password"
+                    >
+                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/>
+                        <circle cx="12" cy="12" r="3"/>
+                      </svg>
+                    </button>
+                  </div>
+                  <div class="auth-forgot-row" id="auth-forgot-row">
+                    <button type="button" class="auth-forgot-btn" id="btn-auth-forgot">Forgot password?</button>
+                  </div>
                   <div class="import-error hidden" id="account-error"></div>
+                  <div class="auth-info-notice hidden" id="account-info"></div>
                   <button class="tool-btn primary-accent auth-submit-btn" id="btn-auth-email-submit" type="button">Sign In with Email</button>
                 </form>
 
@@ -869,12 +1099,12 @@ export class RiggedApp {
           <div class="modal-card">
             <div class="modal-eyebrow">IMPORT CUSTOM ROOM</div>
             <h2 id="import-title" class="modal-title">Load Room Code</h2>
-            <p class="modal-desc">Paste a <code>HURDLEFAIR:#CODE:...</code> room payload, a shareable <code>?r=...</code> link, or a saved <code>#CODE</code> from your Inbox.</p>
+            <p class="modal-desc">Paste a <code>RIGGED:#CODE:...</code> room payload, a shareable <code>?r=...</code> link, or a saved <code>#CODE</code> from your Inbox.</p>
             <textarea
               id="import-code-input"
               class="import-textarea"
               rows="3"
-              placeholder="HURDLEFAIR:#V87YS5:AhERER..."
+              placeholder="RIGGED:#V87YS5:AhERER..."
               aria-label="Room code or challenge link"
             ></textarea>
             <div class="import-error hidden" id="import-error">Invalid room code or link.</div>
@@ -885,12 +1115,32 @@ export class RiggedApp {
           </div>
         </div>
 
+        <!-- Rage Scorecard Preview & Native Image Share Modal -->
+        <div class="modal-backdrop hidden" id="scorecard-modal" role="dialog" aria-modal="true" aria-labelledby="scorecard-title">
+          <div class="modal-card scorecard-modal-card">
+            <div class="guide-header">
+              <div>
+                <div class="modal-eyebrow">RAGE SCORECARD • 4:5 POSTER</div>
+                <h2 id="scorecard-title" class="modal-title">${RIGGED_CAMERA_ICON_SVG}<span>Share Your Run</span></h2>
+              </div>
+              <button class="icon-btn" id="btn-close-scorecard" aria-label="Close Scorecard" type="button">✕</button>
+            </div>
+            <div class="scorecard-preview-frame">
+              <img id="scorecard-preview-img" class="scorecard-preview-img" alt="RIGGED Rage Scorecard preview" />
+            </div>
+            <div class="scorecard-modal-actions">
+              <button class="big-victim-cta scorecard-share-cta" id="btn-scorecard-share" type="button">📤 Share Image</button>
+              <button class="tool-btn" id="btn-scorecard-copy" type="button">📋 Copy Dare Text</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Mode C: Bifurcated Inbox Drawer (Incoming Challenges & My Builds) -->
         <aside class="drawer-backdrop hidden" id="inbox-drawer" role="dialog" aria-modal="true" aria-label="Inbox">
           <div class="drawer-panel">
             <div class="drawer-header">
               <div>
-                <div class="modal-eyebrow">HURDLEFAIR INBOX</div>
+                <div class="modal-eyebrow">RIGGED INBOX</div>
                 <h2 class="drawer-title">Challenges &amp; My Builds</h2>
               </div>
               <div class="drawer-header-actions">
@@ -936,7 +1186,7 @@ export class RiggedApp {
           <div class="modal-card guide-modal-card">
             <div class="guide-header">
               <div class="guide-header-left">
-                <span class="brand-tag">HurdleFair</span>
+                <span class="brand-tag">RIGGED</span>
                 <div class="segmented guide-tabs" id="guide-tabs-wrap" role="tablist" aria-label="Guide sections">
                   <button class="seg-btn is-active" id="btn-guide-tab-howto" role="tab" aria-selected="true" type="button">How to Play</button>
                   <button class="seg-btn" id="btn-guide-tab-traps" role="tab" aria-selected="false" type="button">Trap Guide</button>
@@ -1022,7 +1272,6 @@ export class RiggedApp {
       btnPauseRestart: q<HTMLButtonElement>('btn-pause-restart'),
       btnPauseLevels: q<HTMLButtonElement>('btn-pause-levels'),
       btnPauseHowTo: q<HTMLButtonElement>('btn-pause-howto'),
-      btnPauseTouchMode: q<HTMLButtonElement>('btn-pause-touch-mode'),
       btnPauseGhosts: q<HTMLButtonElement>('btn-pause-ghosts'),
       btnPauseSound: q<HTMLButtonElement>('btn-pause-sound'),
       btnPauseHome: q<HTMLButtonElement>('btn-pause-home'),
@@ -1072,16 +1321,14 @@ export class RiggedApp {
       btnReelShorts: q<HTMLButtonElement>('btn-reel-shorts'),
       touchDock: q('touch-dock'),
       classicPad: q('classic-pad'),
-      oneThumbPad: q('onethumb-pad'),
-      oneThumbDirBadge: q('onethumb-dir-badge'),
-      btnModeClassic: q<HTMLButtonElement>('btn-mode-classic'),
-      btnModeOneThumb: q<HTMLButtonElement>('btn-mode-onethumb'),
       publishModal: q('publish-modal'),
       publishCode: q('publish-code'),
       publishUrlInput: q<HTMLInputElement>('publish-url-input'),
       publishDesc: q('publish-desc'),
       btnCopyLink: q<HTMLButtonElement>('btn-copy-link'),
       bootcampCompleteModal: q('bootcamp-complete-modal'),
+      bootcampCompleteEyebrow: q('bootcamp-complete-eyebrow'),
+      bootcampCompleteTitle: q('bootcamp-complete-title'),
       bootcampCompleteStats: q('bootcamp-complete-stats'),
       importModal: q('import-modal'),
       importCodeInput: q<HTMLTextAreaElement>('import-code-input'),
@@ -1093,7 +1340,24 @@ export class RiggedApp {
       inboxChallengesBadge: q('inbox-challenges-badge'),
       inboxBuildsBadge: q('inbox-builds-badge'),
       challengeWinBanner: q('challenge-win-banner'),
+      challengeWinEyebrow: q('challenge-win-eyebrow'),
+      challengeWinTitle: q('challenge-win-title'),
       challengeWinText: q('challenge-win-text'),
+      challengeWinStatTime: q('challenge-win-stat-time'),
+      challengeWinStatDeaths: q('challenge-win-stat-deaths'),
+      btnWatchFasterRuns: q<HTMLButtonElement>('btn-watch-faster-runs'),
+      btnShareScorecardWin: q<HTMLButtonElement>('btn-share-scorecard-win'),
+      btnBuildFromWin: q<HTMLButtonElement>('btn-build-from-win'),
+      btnHomeFromWin: q<HTMLButtonElement>('btn-home-from-win'),
+      levelClearPill: q('level-clear-pill'),
+      levelClearPillText: q('level-clear-pill-text'),
+      btnShareLevelClear: q<HTMLButtonElement>('btn-share-level-clear'),
+      btnPublishScorecard: q<HTMLButtonElement>('btn-publish-scorecard'),
+      btnBootcampScorecard: q<HTMLButtonElement>('btn-bootcamp-scorecard'),
+      scorecardModal: q('scorecard-modal'),
+      scorecardPreviewImg: q<HTMLImageElement>('scorecard-preview-img'),
+      btnScorecardShare: q<HTMLButtonElement>('btn-scorecard-share'),
+      btnScorecardCopy: q<HTMLButtonElement>('btn-scorecard-copy'),
       toast: q('toast'),
       stageWrap: q('stage-wrap'),
       btnPrevRoom: q<HTMLButtonElement>('btn-prev-room'),
@@ -1105,12 +1369,23 @@ export class RiggedApp {
       splashTagline: q('splash-tagline'),
       btnSplashSettings: q<HTMLButtonElement>('btn-splash-settings'),
       btnSplashLevels: q<HTMLButtonElement>('btn-splash-levels'),
+      btnSplashCommunity: q<HTMLButtonElement>('btn-splash-community'),
+      splashDailyBanner: q('splash-daily-banner'),
+      dailyBannerEyebrow: q('daily-banner-eyebrow'),
+      dailyBannerStats: q('daily-banner-stats'),
+      btnSplashDaily: q<HTMLButtonElement>('btn-splash-daily'),
       levelsModal: q('levels-modal'),
       levelsProgressPill: q('levels-progress-pill'),
       levelsChapterTabs: q('levels-chapter-tabs'),
       levelsChapterDesc: q('levels-chapter-desc'),
       btnLevelsUnlockPro: q<HTMLButtonElement>('btn-levels-unlock-pro'),
       levelsGrid: q('levels-grid'),
+      communityModal: q('community-modal'),
+      btnCommunityTabFeatured: q<HTMLButtonElement>('btn-community-tab-featured'),
+      btnCommunityTabHardest: q<HTMLButtonElement>('btn-community-tab-hardest'),
+      btnCommunityTabNewest: q<HTMLButtonElement>('btn-community-tab-newest'),
+      communityList: q('community-list'),
+      btnCommunityBuild: q<HTMLButtonElement>('btn-community-build'),
       proModal: q('pro-modal'),
       btnProToggle: q<HTMLButtonElement>('btn-pro-toggle'),
       btnProTeaser: q<HTMLButtonElement>('btn-pro-teaser'),
@@ -1122,6 +1397,9 @@ export class RiggedApp {
       settingsAccountName: q('settings-account-name'),
       settingsAccountSub: q('settings-account-sub'),
       btnSettingsSignOut: q<HTMLButtonElement>('btn-settings-signout'),
+      btnSettingsDeleteAccount: q<HTMLButtonElement>('btn-settings-delete-account'),
+      btnSettingsPrivacy: q<HTMLButtonElement>('link-settings-privacy'),
+      privacyModal: q('privacy-modal'),
       accountModal: q('account-modal'),
       accountEyebrow: q('account-eyebrow'),
       accountTitle: q('account-title'),
@@ -1141,6 +1419,9 @@ export class RiggedApp {
       authNameInput: q<HTMLInputElement>('auth-name-input'),
       authEmailInput: q<HTMLInputElement>('auth-email-input'),
       authPasswordInput: q<HTMLInputElement>('auth-password-input'),
+      btnAuthTogglePassword: q<HTMLButtonElement>('btn-auth-toggle-password'),
+      btnAuthForgot: q<HTMLButtonElement>('btn-auth-forgot'),
+      accountInfo: q('account-info'),
       btnAuthEmailSubmit: q<HTMLButtonElement>('btn-auth-email-submit'),
       btnAccountLater: q<HTMLButtonElement>('btn-account-later'),
       btnAccountContinue: q<HTMLButtonElement>('btn-account-continue'),
@@ -1241,8 +1522,6 @@ export class RiggedApp {
     this.input.clearAll();
     this.renderer.clearShake();
     this.els.pauseRoomLabel.textContent = this.els.roomLabel.textContent || 'PAUSED';
-    const touchAvailable = this.touchControlsVisible || this.isMobileLandscapeViewport();
-    this.els.btnPauseTouchMode.classList.toggle('hidden', !touchAvailable);
     this.els.pauseModal.classList.remove('hidden');
   }
 
@@ -1262,11 +1541,17 @@ export class RiggedApp {
     this.input.onRestart = () => {
       if (!this.guideOpen && !this.pauseOpen && (this.mode === 'play' || this.mode === 'verify')) {
         soundEngine.playClick();
-        this.restartCurrentRun(false);
+        this.restartCurrentRun(false, true);
       }
     };
 
     window.addEventListener('keydown', (e) => {
+      if (this.scorecardOpen && e.code === 'Escape') {
+        e.preventDefault();
+        soundEngine.playClick();
+        this.closeScorecardModal();
+        return;
+      }
       if (this.proModalOpen && e.code === 'Escape') {
         e.preventDefault();
         soundEngine.playClick();
@@ -1279,6 +1564,12 @@ export class RiggedApp {
         this.closeLevelsModal();
         return;
       }
+      if (this.communityOpen && e.code === 'Escape') {
+        e.preventDefault();
+        soundEngine.playClick();
+        this.closeCommunityModal();
+        return;
+      }
       if (this.inboxOpen && e.code === 'Escape') {
         e.preventDefault();
         soundEngine.playClick();
@@ -1289,6 +1580,12 @@ export class RiggedApp {
         e.preventDefault();
         soundEngine.playClick();
         this.closeAccountModal();
+        return;
+      }
+      if (this.privacyOpen && e.code === 'Escape') {
+        e.preventDefault();
+        soundEngine.playClick();
+        this.closePrivacyModal();
         return;
       }
       if (this.settingsOpen && e.code === 'Escape') {
@@ -1357,6 +1654,107 @@ export class RiggedApp {
       this.resizeObserver = new ResizeObserver(() => this.handleViewportResize());
       this.resizeObserver.observe(this.canvas);
     }
+
+    // Native Android lifecycle: pause active play & clear stuck inputs when app backgrounds
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.input.clearAll();
+        if (
+          (this.mode === 'play' || this.mode === 'verify') &&
+          !this.pauseOpen &&
+          !this.isBackgroundPaused()
+        ) {
+          this.openPauseModal();
+        }
+      }
+    });
+
+    // Native Android hardware/gesture Back button hook (invoked from MainActivity.java)
+    (window as unknown as { __RIGGED_BACK__?: () => boolean }).__RIGGED_BACK__ = () =>
+      this.handleAndroidBack();
+
+    // Hide desktop-only 9:16 toggle and WebView-blocked Google popup auth on native Android
+    if (isNativeAndroidPlatform()) {
+      this.els.btnShorts.classList.add('hidden');
+      this.els.btnReelShorts.classList.add('hidden');
+      this.els.btnAuthGoogle.classList.add('hidden');
+      this.els.accountCloudAuth.querySelector('.auth-divider')?.classList.add('hidden');
+    }
+  }
+
+  private handleAndroidBack(): boolean {
+    if (this.scorecardOpen) {
+      this.closeScorecardModal();
+      return true;
+    }
+    if (this.proModalOpen) {
+      this.closeProModal();
+      return true;
+    }
+    if (this.levelsOpen) {
+      this.closeLevelsModal();
+      return true;
+    }
+    if (this.communityOpen) {
+      this.closeCommunityModal();
+      return true;
+    }
+    if (this.inboxOpen) {
+      this.closeInboxDrawer();
+      return true;
+    }
+    if (this.accountOpen) {
+      this.closeAccountModal();
+      return true;
+    }
+    if (this.privacyOpen) {
+      this.closePrivacyModal();
+      return true;
+    }
+    if (this.settingsOpen) {
+      this.closeSettingsModal();
+      return true;
+    }
+    if (this.layoutPickerOpen) {
+      this.closeLayoutPicker(false);
+      return true;
+    }
+    if (this.guideOpen) {
+      this.closeGuideModal();
+      return true;
+    }
+    if (!this.els.importModal.classList.contains('hidden')) {
+      this.closeImportModal();
+      return true;
+    }
+    if (!this.els.publishModal.classList.contains('hidden')) {
+      this.els.publishModal.classList.add('hidden');
+      return true;
+    }
+    if (!this.els.bootcampCompleteModal.classList.contains('hidden')) {
+      this.els.bootcampCompleteModal.classList.add('hidden');
+      this.openSplash();
+      return true;
+    }
+    if (!this.els.challengeWinBanner.classList.contains('hidden')) {
+      this.els.challengeWinBanner.classList.add('hidden');
+      this.openSplash();
+      return true;
+    }
+    if (this.pauseOpen) {
+      this.closePauseModal();
+      return true;
+    }
+    if (this.mode === 'play' || this.mode === 'verify' || this.mode === 'failreel') {
+      this.openPauseModal();
+      return true;
+    }
+    if (this.mode === 'editor') {
+      this.openSplash();
+      return true;
+    }
+    // Already on Home Screen with no overlays -> let Android exit cleanly
+    return false;
   }
 
   private bindUIEvents(): void {
@@ -1400,7 +1798,7 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       if (this.mode === 'play' || this.mode === 'verify') {
-        this.restartCurrentRun(false);
+        this.restartCurrentRun(false, true);
       } else if (this.mode === 'failreel') {
         this.restartFailReelPlayback();
       }
@@ -1435,7 +1833,7 @@ export class RiggedApp {
       soundEngine.playClick();
       this.closePauseModal();
       if (this.mode === 'play' || this.mode === 'verify') {
-        this.restartCurrentRun(false);
+        this.restartCurrentRun(false, true);
       } else if (this.mode === 'failreel') {
         this.restartFailReelPlayback();
       }
@@ -1453,14 +1851,6 @@ export class RiggedApp {
       soundEngine.playClick();
       this.closePauseModal();
       this.openGuideModal('howto', 0, false);
-    });
-
-    this.els.btnPauseTouchMode.addEventListener('click', () => {
-      soundEngine.unlock();
-      soundEngine.playClick();
-      const next: TouchControlMode = this.input.touchMode === 'classic' ? 'onethumb' : 'classic';
-      this.setTouchMode(next);
-      this.showToast(next === 'classic' ? 'Controls: Classic Pad' : 'Controls: One-Thumb');
     });
 
     this.els.btnPauseGhosts.addEventListener('click', () => {
@@ -1499,6 +1889,56 @@ export class RiggedApp {
       this.openLevelsModal();
     });
 
+    this.els.btnSplashCommunity.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      this.openCommunityModal();
+    });
+
+    this.els.btnSplashDaily.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      if (this.dailyRoomSummary) {
+        this.startCommunityRoom(this.dailyRoomSummary);
+      } else {
+        void this.refreshDailyRoomBanner().then(() => {
+          if (this.dailyRoomSummary) this.startCommunityRoom(this.dailyRoomSummary);
+        });
+      }
+    });
+
+    // Community Feed Modal controls
+    document.getElementById('btn-close-community')?.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closeCommunityModal();
+    });
+
+    this.els.communityModal.addEventListener('click', (e) => {
+      if (e.target === this.els.communityModal) this.closeCommunityModal();
+    });
+
+    this.els.btnCommunityTabFeatured.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.setCommunitySort('featured');
+    });
+
+    this.els.btnCommunityTabHardest.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.setCommunitySort('hardest');
+    });
+
+    this.els.btnCommunityTabNewest.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.setCommunitySort('newest');
+    });
+
+    this.els.btnCommunityBuild.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      this.closeCommunityModal();
+      this.openLayoutPicker(true);
+    });
+
     // Levels Modal controls
     document.getElementById('btn-close-levels')?.addEventListener('click', () => {
       soundEngine.playClick();
@@ -1528,18 +1968,11 @@ export class RiggedApp {
     this.els.btnProToggle.addEventListener('click', () => {
       soundEngine.unlock();
       soundEngine.playClick();
-      const nextUnlocked = !isProPackUnlocked();
-      setProPackUnlocked(nextUnlocked);
-      this.syncProModalUI();
-      if (this.levelsOpen) this.renderLevelsModal();
-      this.showToast(
-        nextUnlocked
-          ? '😈 Devil Pack Preview Unlocked! All 24 levels open.'
-          : '🔒 Devil Pack locked again.',
-      );
-      if (nextUnlocked) {
+      if (isProPackUnlocked()) {
         this.closeProModal();
+        return;
       }
+      void this.handleViralUnlockShare();
     });
 
     this.els.btnProTeaser.addEventListener('click', () => {
@@ -1581,6 +2014,32 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       void this.handleSignOut();
+    });
+
+    this.els.btnSettingsDeleteAccount.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      void this.handleDeleteAccount();
+    });
+
+    this.els.btnSettingsPrivacy.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closeSettingsModal();
+      this.openPrivacyModal();
+    });
+
+    document.getElementById('btn-close-privacy')?.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closePrivacyModal();
+    });
+
+    document.getElementById('btn-privacy-back')?.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closePrivacyModal();
+    });
+
+    this.els.privacyModal.addEventListener('click', (e) => {
+      if (e.target === this.els.privacyModal) this.closePrivacyModal();
     });
 
     // Account Modal controls
@@ -1630,6 +2089,18 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       void this.handleEmailAuthSubmit();
+    });
+
+    this.els.btnAuthTogglePassword.addEventListener('click', () => {
+      soundEngine.playClick();
+      const show = this.els.authPasswordInput.type === 'password';
+      this.setPasswordVisible(show);
+    });
+
+    this.els.btnAuthForgot.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      void this.handleForgotPassword();
     });
 
     this.els.btnAccountSync.addEventListener('click', async () => {
@@ -1748,7 +2219,7 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       this.els.bootcampCompleteModal.classList.add('hidden');
-      this.startBootcampRoom(0);
+      this.openLevelsModal();
     });
 
     document.getElementById('btn-bootcamp-home')?.addEventListener('click', () => {
@@ -1756,6 +2227,14 @@ export class RiggedApp {
       soundEngine.playClick();
       this.els.bootcampCompleteModal.classList.add('hidden');
       this.openSplash();
+    });
+
+    this.els.btnBootcampScorecard.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      if (this.lastScorecardSnapshot) {
+        void this.shareScorecard(this.lastScorecardSnapshot);
+      }
     });
 
     this.els.btnGuideTrapsClose.addEventListener('click', () => {
@@ -1865,12 +2344,74 @@ export class RiggedApp {
 
     document.getElementById('btn-replay-challenge')?.addEventListener('click', () => {
       soundEngine.playClick();
-      this.startPlayRoom(this.activeRoom, this.isChallengeUrlRoom);
+      this.startPlayRoom(this.activeRoom, this.isChallengeUrlRoom, this.activeCommunityMeta);
     });
 
-    document.getElementById('btn-build-from-win')?.addEventListener('click', () => {
+    this.els.btnWatchFasterRuns.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      this.launchFasterRunsReplay();
+    });
+
+    this.els.btnShareScorecardWin.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      if (this.lastScorecardSnapshot) {
+        void this.shareScorecard(this.lastScorecardSnapshot);
+      }
+    });
+
+    this.els.btnShareLevelClear.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      this.hideLevelClearPill();
+      if (this.lastScorecardSnapshot) {
+        void this.shareScorecard(this.lastScorecardSnapshot);
+      }
+    });
+
+    // Scorecard Preview Modal controls
+    document.getElementById('btn-close-scorecard')?.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closeScorecardModal();
+    });
+
+    this.els.scorecardModal.addEventListener('click', (e) => {
+      if (e.target === this.els.scorecardModal) this.closeScorecardModal();
+    });
+
+    this.els.btnScorecardShare.addEventListener('click', async () => {
+      if (!this.scorecardPreviewBlob || !this.scorecardPreviewMeta) return;
+      soundEngine.unlock();
+      soundEngine.playClick();
+      const { filename, text, url } = this.scorecardPreviewMeta;
+      const ok = await getPlatformBridge().shareImage(this.scorecardPreviewBlob, filename, text, url);
+      if (ok) {
+        getPlatformBridge().haptic('success');
+        markViralChallengeShared();
+        this.showToast('✓ Scorecard shared!');
+      }
+    });
+
+    this.els.btnScorecardCopy.addEventListener('click', async () => {
+      if (!this.scorecardPreviewMeta) return;
+      soundEngine.playClick();
+      const full = this.scorecardPreviewMeta.url
+        ? `${this.scorecardPreviewMeta.text}\n${this.scorecardPreviewMeta.url}`
+        : this.scorecardPreviewMeta.text;
+      const ok = await getPlatformBridge().copyToClipboard(full);
+      this.showToast(ok ? '📋 Dare text copied!' : 'Copy failed');
+    });
+
+    this.els.btnBuildFromWin.addEventListener('click', () => {
       soundEngine.playClick();
       this.openEditor();
+    });
+
+    this.els.btnHomeFromWin.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.els.challengeWinBanner.classList.add('hidden');
+      this.openSplash();
     });
 
     // Mercy Escape Hatch: Trap X-Ray (1 Run)
@@ -1916,12 +2457,44 @@ export class RiggedApp {
     this.bindEditorCanvasPointers();
 
     // Publish Modal controls
+    this.els.btnPublishScorecard.addEventListener('click', () => {
+      if (!this.lastPublished) return;
+      soundEngine.unlock();
+      soundEngine.playClick();
+      const pub = this.lastPublished;
+      const card: ScorecardData = {
+        roomName: pub.name,
+        subtitle: `Verified Custom Trap • #${pub.code}`,
+        code: pub.code,
+        cols: pub.room.cols ?? GRID_COLS,
+        rows: pub.room.rows ?? GRID_ROWS,
+        tiles: [...pub.room.tiles],
+        splats: [...this.splats],
+        clearTicks: this.sim.activeTicks || this.sim.tick,
+        deaths: this.deathsInRoom,
+        nemesisTrap: computeRoomNemesisTrap(this.roomDeathCauses) ?? 'Creator Verified',
+        shareLabel: pub.shareValue,
+        badgeText: '🛠️ VERIFIED TRAP',
+        headline: 'CAN YOU BEAT MY TRAP?',
+      };
+      void this.shareScorecard(card, pub.isUrl ? pub.shareValue : undefined);
+    });
+
     this.els.btnCopyLink.addEventListener('click', async () => {
       if (!this.lastPublished) return;
       soundEngine.playClick();
       const ok = await getPlatformBridge().copyToClipboard(this.lastPublished.shareValue);
       getPlatformBridge().haptic('light');
       const kind = this.lastPublished.isUrl ? 'link' : 'room code';
+      if (ok) {
+        const wasLocked = !isProPackUnlocked();
+        markViralChallengeShared();
+        if (wasLocked) {
+          this.syncProModalUI();
+          this.showToast(`😈 Copied & Devil Pack unlocked free!`);
+          return;
+        }
+      }
       this.showToast(ok ? `Copied ${kind} for #${this.lastPublished.code}!` : 'Copy failed');
     });
 
@@ -1996,6 +2569,11 @@ export class RiggedApp {
       if (this.shortsFrame) {
         this.toggleShortsFrame();
       }
+      if (this.watchingFasterRuns) {
+        this.watchingFasterRuns = false;
+        this.startPlayRoom(this.activeRoom, true, this.activeCommunityMeta);
+        return;
+      }
       this.openEditor();
     });
 
@@ -2020,37 +2598,15 @@ export class RiggedApp {
     this.input.bindTouchButton(document.getElementById('pad-left')!, 'left');
     this.input.bindTouchButton(document.getElementById('pad-right')!, 'right');
     this.input.bindTouchButton(document.getElementById('pad-jump')!, 'jump');
-    this.input.bindTouchButton(document.getElementById('pad-brake')!, 'brake');
-    this.input.bindTouchButton(document.getElementById('pad-onethumb-jump')!, 'onethumb_jump');
 
     document.getElementById('btn-touch-restart')?.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       soundEngine.unlock();
       soundEngine.playClick();
       if (this.mode === 'play' || this.mode === 'verify') {
-        this.restartCurrentRun(false);
+        this.restartCurrentRun(false, true);
       }
     });
-
-    this.els.btnModeClassic.addEventListener('click', () => {
-      soundEngine.playClick();
-      this.setTouchMode('classic');
-    });
-
-    this.els.btnModeOneThumb.addEventListener('click', () => {
-      soundEngine.playClick();
-      this.setTouchMode('onethumb');
-    });
-  }
-
-  private setTouchMode(mode: TouchControlMode): void {
-    this.input.touchMode = mode;
-    this.els.btnModeClassic.classList.toggle('is-active', mode === 'classic');
-    this.els.btnModeOneThumb.classList.toggle('is-active', mode === 'onethumb');
-    this.els.classicPad.classList.toggle('hidden', mode !== 'classic');
-    this.els.oneThumbPad.classList.toggle('hidden', mode !== 'onethumb');
-    this.els.btnPauseTouchMode.textContent =
-      mode === 'classic' ? '🎮 Classic Pad' : '👍 One-Thumb';
   }
 
   private bindEditorCanvasPointers(): void {
@@ -2112,9 +2668,11 @@ export class RiggedApp {
   }
 
   private bootSplashTimer = 0;
+  private bootSplashActive = true;
 
   private playBootSplash(): void {
     const el = this.els.bootSplash;
+    this.bootSplashActive = true;
     let dismissed = false;
     const dismiss = () => {
       if (dismissed) return;
@@ -2123,6 +2681,10 @@ export class RiggedApp {
       el.classList.add('is-leaving');
       window.setTimeout(() => {
         el.classList.add('hidden');
+        this.bootSplashActive = false;
+        if (this.mode === 'splash') {
+          this.homeAttract.reset();
+        }
       }, 240);
     };
 
@@ -2187,8 +2749,45 @@ export class RiggedApp {
   private syncProModalUI(): void {
     const unlocked = isProPackUnlocked();
     this.els.btnProToggle.textContent = unlocked
-      ? '🔒 Re-Lock Preview (Beta)'
-      : '🔓 Preview Unlock (Beta)';
+      ? '✓ Devil Pack Unlocked — Play Now'
+      : '📤 Share 1 Challenge to Unlock Free';
+  }
+
+  private async handleViralUnlockShare(): Promise<void> {
+    const rooms = this.getBootcampRooms();
+    const targetRoom = rooms.find((r) => r.isFreeTeaser) ?? this.activeRoom;
+    const snap = this.buildScorecardSnapshot(targetRoom, 240, 0, {
+      badgeText: '😈 DEVIL PACK DARE',
+      headline: 'I DARE YOU TO BEAT THIS',
+    });
+    const text = `😈 I dare you to survive ${targetRoom.name} in RIGGED! Trust nothing.`;
+    const shareUrl = snap.shareUrl;
+
+    let ok = false;
+    try {
+      const blob = await renderRageScorecardPng(snap.data);
+      ok = await getPlatformBridge().shareImage(
+        blob,
+        `rigged-challenge-${targetRoom.id}.png`,
+        text,
+        shareUrl,
+      );
+    } catch {
+      ok = await getPlatformBridge().share({
+        title: 'RIGGED — Devil Pack Dare',
+        text,
+        url: shareUrl ?? text,
+      });
+    }
+
+    if (ok) {
+      markViralChallengeShared();
+      this.syncProModalUI();
+      if (this.levelsOpen) this.renderLevelsModal();
+      this.closeProModal();
+      getPlatformBridge().haptic('success');
+      this.showToast('😈 Devil Pack Unlocked! Good luck on Levels 20–24...');
+    }
   }
 
   private drawLevelCardThumb(canvas: HTMLCanvasElement, room: RoomData): void {
@@ -2377,15 +2976,256 @@ export class RiggedApp {
 
   private openSplash(): void {
     this.mode = 'splash';
+    this.activeCommunityMeta = null;
     this.input.clearAll();
     this.els.publishModal.classList.add('hidden');
     this.syncSplashUI();
+    void this.refreshDailyRoomBanner();
     this.syncModeUI();
     this.homeAttract.reset();
     window.requestAnimationFrame(() => {
       this.homeAttract.resize();
       this.homeAttract.render(performance.now(), 1);
     });
+  }
+
+  private async refreshDailyRoomBanner(): Promise<void> {
+    const dateIso = getLocalDateIso();
+    try {
+      const summary = await getBackendServices().rooms.getDailyRoom(dateIso);
+      this.dailyRoomSummary = summary;
+      this.syncDailyBannerUI();
+    } catch {
+      this.els.splashDailyBanner.classList.add('hidden');
+    }
+  }
+
+  private syncDailyBannerUI(): void {
+    const summary = this.dailyRoomSummary;
+    if (!summary || this.pendingChallengeRoom) {
+      this.els.splashDailyBanner.classList.add('hidden');
+      return;
+    }
+    const dateIso = summary.dailyDate ?? getLocalDateIso();
+    const clearedToday = isDailyRoomCleared(dateIso);
+    const trapped = Math.max(0, summary.totalAttempts - summary.totalClears);
+    this.els.splashDailyBanner.classList.toggle('is-cleared', clearedToday);
+    this.els.dailyBannerEyebrow.textContent = clearedToday
+      ? `✓ DAILY CLEARED • #${summary.code}`
+      : `🔥 DAILY TRAP • ${summary.name.toUpperCase()}`;
+    this.els.dailyBannerStats.textContent = `${summary.clearRate}% CLEARED • ${trapped} TRAPPED • ${summary.authorHandle}`;
+    this.els.btnSplashDaily.textContent = clearedToday ? '↻ REPLAY' : '▶ PLAY DAILY';
+    this.els.splashDailyBanner.classList.remove('hidden');
+  }
+
+  private openCommunityModal(): void {
+    this.communityOpen = true;
+    this.input.clearAll();
+    this.renderer.clearShake();
+    this.homeAttract.clearShake();
+    this.els.communityModal.classList.remove('hidden');
+    this.syncCommunityTabsUI();
+    void this.loadCommunityFeed();
+  }
+
+  private closeCommunityModal(): void {
+    this.communityOpen = false;
+    this.els.communityModal.classList.add('hidden');
+    this.input.clearAll();
+  }
+
+  private setCommunitySort(sort: CommunitySort): void {
+    if (this.communitySort === sort && this.communityRooms.length > 0) return;
+    this.communitySort = sort;
+    this.syncCommunityTabsUI();
+    void this.loadCommunityFeed();
+  }
+
+  private syncCommunityTabsUI(): void {
+    const map: Array<[HTMLButtonElement, CommunitySort]> = [
+      [this.els.btnCommunityTabFeatured, 'featured'],
+      [this.els.btnCommunityTabHardest, 'hardest'],
+      [this.els.btnCommunityTabNewest, 'newest'],
+    ];
+    for (const [btn, sort] of map) {
+      const active = this.communitySort === sort;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+  }
+
+  private async loadCommunityFeed(): Promise<void> {
+    const sort = this.communitySort;
+    const reqToken = ++this.communityRequestToken;
+    const cached = this.communityCache[sort];
+    if (cached && cached.length > 0) {
+      this.communityRooms = cached;
+      this.communityLoading = false;
+      this.renderCommunityList();
+    } else if (this.communityRooms.length === 0) {
+      // Only show initial loading message if list is completely empty (never blink/collapse on tab switch!)
+      this.communityLoading = true;
+      this.renderCommunityList();
+    } else {
+      this.els.communityList.classList.add('is-refreshing');
+    }
+
+    try {
+      const fresh = await getBackendServices().rooms.listCommunityRooms(sort, 20);
+      if (reqToken !== this.communityRequestToken) return;
+      this.communityCache[sort] = fresh;
+      this.communityRooms = fresh;
+    } catch {
+      if (reqToken !== this.communityRequestToken) return;
+      if (!cached) this.communityRooms = [];
+    } finally {
+      if (reqToken === this.communityRequestToken) {
+        this.communityLoading = false;
+        this.els.communityList.classList.remove('is-refreshing');
+        if (this.communityOpen) {
+          this.renderCommunityList();
+        }
+      }
+    }
+  }
+
+  private renderCommunityList(): void {
+    if (this.communityLoading && this.communityRooms.length === 0) {
+      this.els.communityList.innerHTML = `<div class="community-empty">Loading community traps…</div>`;
+      return;
+    }
+    if (this.communityRooms.length === 0) {
+      this.els.communityList.innerHTML = `<div class="community-empty">No community traps yet — publish yours to claim the top spot!</div>`;
+      return;
+    }
+
+    this.els.communityList.innerHTML = '';
+    for (const room of this.communityRooms) {
+      const cleared = isCommunityRoomCleared(room.code);
+      const card = document.createElement('div');
+      card.className = cleared ? 'community-card is-cleared' : 'community-card';
+      const rateClass = room.clearRate <= 10 ? 'is-brutal' : room.clearRate <= 30 ? 'is-tough' : '';
+      card.innerHTML = `
+        <div class="community-card-info">
+          <div class="community-card-head">
+            <strong class="community-card-name">${this.escapeHtml(room.name)}</strong>
+            <span class="code-pill">#${this.escapeHtml(room.code)}</span>
+          </div>
+          <div class="community-card-meta">
+            <span>${this.escapeHtml(room.authorHandle)}</span>
+            <span>•</span>
+            <span class="community-rate-pill ${rateClass}">${room.clearRate}% CLEAR</span>
+            <span>•</span>
+            <span>${room.totalAttempts} plays</span>
+          </div>
+        </div>
+        <button class="tool-btn ${cleared ? 'community-cleared-btn' : 'verify-cta'} community-play-btn" type="button">${cleared ? '✓ CLEARED' : '▶ PLAY'}</button>
+      `;
+      card.querySelector('.community-play-btn')?.addEventListener('click', () => {
+        soundEngine.unlock();
+        soundEngine.playClick();
+        this.closeCommunityModal();
+        this.startCommunityRoom(room);
+      });
+      this.els.communityList.appendChild(card);
+    }
+  }
+
+  private startCommunityRoom(summary: CommunityRoomSummary): void {
+    const decoded = decodeRoomPayload(summary.payload);
+    if (!decoded) {
+      this.showToast('Could not load room payload.');
+      return;
+    }
+    getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
+    const isDaily = Boolean(summary.dailyDate);
+    const room: RoomData = {
+      ...decoded,
+      code: summary.code,
+      name: summary.name,
+      subtitle: isDaily
+        ? `🔥 DAILY TRAP • ${summary.authorHandle}`
+        : `${summary.authorHandle} • #${summary.code}`,
+      isCustom: true,
+      verified: true,
+    };
+    this.startPlayRoom(room, true, summary);
+  }
+
+  private async loadFasterRunsAfterClear(code: string, playerClearTicks: number): Promise<void> {
+    const reqToken = ++this.fasterRunsRequestToken;
+    this.fasterClearRuns = [];
+    this.els.btnWatchFasterRuns.classList.add('hidden');
+    try {
+      const runs = await getBackendServices().runs.getRecentRuns(code, 20);
+      if (reqToken !== this.fasterRunsRequestToken) return;
+      if (this.activeRoom.code !== code) return;
+
+      // Only show runs that actually beat the player's clear time (strictly faster clears!)
+      const faster = runs
+        .filter((r) => r.outcome === 'won' && r.ticks > 0 && r.ticks < playerClearTicks)
+        .sort((a, b) => a.ticks - b.ticks)
+        .slice(0, 6);
+
+      const parsed: RecordedRun[] = [];
+      for (let i = 0; i < faster.length; i++) {
+        const r = faster[i];
+        const inputs = decodeReplayInputs(r.inputsRle);
+        if (!inputs || inputs.length === 0) continue;
+        const secs = (r.ticks / 60).toFixed(2);
+        const startTick = i * 18;
+        parsed.push({
+          inputs: startTick > 0 ? [...new Array<number>(startTick).fill(0), ...inputs] : inputs,
+          startTick,
+          diedAtTick: -1,
+          wonAtTick: startTick + r.ticks,
+          deathX: r.deathX,
+          deathY: r.deathY,
+          color: GHOST_COLORS[i % GHOST_COLORS.length],
+          label: `${r.playerHandle} (${secs}s)`,
+        });
+      }
+      this.fasterClearRuns = parsed;
+      if (parsed.length > 0 && !this.els.challengeWinBanner.classList.contains('hidden')) {
+        this.els.btnWatchFasterRuns.textContent = `👻 Faster Runs (${parsed.length})`;
+        this.els.btnWatchFasterRuns.classList.remove('hidden');
+      }
+    } catch {
+      // Offline / no faster runs -> keep hidden cleanly
+    }
+  }
+
+  private launchFasterRunsReplay(): void {
+    if (this.fasterClearRuns.length === 0) {
+      this.showToast('No faster runs to watch yet!');
+      return;
+    }
+    this.els.challengeWinBanner.classList.add('hidden');
+    const payload = encodeRoomPayload(this.activeRoom.tiles, this.activeRoom.name);
+    const code = this.activeRoom.code ?? 'USER';
+    this.watchingFasterRuns = true;
+    this.mode = 'failreel';
+    this.failReelRoom = this.activeRoom;
+    this.failReelRecord = {
+      code,
+      name: this.activeRoom.name,
+      payload,
+      tiles: [...this.activeRoom.tiles],
+      createdAt: Date.now(),
+      totalVictims: this.fasterClearRuns.length,
+      totalTrapped: 0,
+      lastFailReel: this.fasterClearRuns,
+    };
+    this.failReelRuns = this.fasterClearRuns;
+    this.failReelFinalBanner = `TOP ${this.fasterClearRuns.length} FASTER CLEAR${this.fasterClearRuns.length === 1 ? '' : 'S'} • #${code}`;
+    this.els.btnReelCopy.textContent = isShareableHttpUrl()
+      ? '📋 Copy Challenge Link'
+      : '📋 Copy Room Code';
+    document.getElementById('btn-reel-more')?.classList.add('hidden');
+    const doneBtn = document.getElementById('btn-reel-done');
+    if (doneBtn) doneBtn.textContent = '← Retry Room';
+    this.restartFailReelPlayback();
+    this.syncModeUI();
   }
 
   private syncSplashUI(): void {
@@ -2413,6 +3253,7 @@ export class RiggedApp {
     }
 
     this.els.splashHowToBadge.classList.toggle('hidden', onboarded);
+    this.syncDailyBannerUI();
   }
 
   private startFromSplash(): void {
@@ -2434,16 +3275,27 @@ export class RiggedApp {
     this.startPlayRoom(rooms[safeIdx], false);
   }
 
-  private startPlayRoom(room: RoomData, isChallenge: boolean): void {
+  private startPlayRoom(
+    room: RoomData,
+    isChallenge: boolean,
+    communityMeta: CommunityRoomSummary | null = null,
+  ): void {
     this.mode = 'play';
     this.activeRoom = room;
     this.isChallengeUrlRoom = isChallenge;
+    this.activeCommunityMeta = communityMeta;
     this.deathsInRoom = 0;
+    this.roomDeathCauses = {};
     this.failedRuns = [];
+    this.fasterClearRuns = [];
+    this.fasterRunsRequestToken++;
+    this.watchingFasterRuns = false;
     this.splats = [];
     this.smearedAnvils.clear();
     this.activeCheckpoint = null;
+    this.activeCheckpointSnapshot = null;
     this.activatedCheckpoints.clear();
+    this.triggeredGravityFlips.clear();
     this.xrayActive = false;
     this.hitStopCountdown = 0;
     this.pendingDeathBurst = null;
@@ -2455,12 +3307,18 @@ export class RiggedApp {
     this.syncModeUI();
   }
 
-  private restartCurrentRun(preserveXray: boolean): void {
+  private restartCurrentRun(preserveXray: boolean, resetCheckpoint = false): void {
     if (!preserveXray) {
       this.xrayActive = false;
     }
+    if (resetCheckpoint) {
+      this.activeCheckpoint = null;
+      this.activeCheckpointSnapshot = null;
+      this.activatedCheckpoints.clear();
+    }
     this.sim = new Simulation(this.activeRoom, {
       checkpointSpawn: this.activeCheckpoint,
+      checkpointSnapshot: this.activeCheckpointSnapshot,
       activatedCheckpoints: this.activatedCheckpoints,
     });
     this.renderer.snapCamera(this.sim);
@@ -2765,11 +3623,14 @@ export class RiggedApp {
     this.activeRoom = this.editor.toRoomData();
     this.isChallengeUrlRoom = false;
     this.deathsInRoom = 0;
+    this.roomDeathCauses = {};
     this.failedRuns = [];
     this.splats = [];
     this.smearedAnvils.clear();
     this.activeCheckpoint = null;
+    this.activeCheckpointSnapshot = null;
     this.activatedCheckpoints.clear();
+    this.triggeredGravityFlips.clear();
     this.xrayActive = false;
     this.renderer.clearEffects();
     this.restartCurrentRun(false);
@@ -2832,7 +3693,22 @@ export class RiggedApp {
 
   private closeSettingsModal(): void {
     this.settingsOpen = false;
+    this.deleteAccountConfirmPending = false;
+    this.els.btnSettingsDeleteAccount.textContent = '🗑️ Delete Account';
     this.els.settingsModal.classList.add('hidden');
+  }
+
+  private openPrivacyModal(): void {
+    this.privacyOpen = true;
+    this.input.clearAll();
+    this.renderer.clearShake();
+    this.homeAttract.clearShake();
+    this.els.privacyModal.classList.remove('hidden');
+  }
+
+  private closePrivacyModal(): void {
+    this.privacyOpen = false;
+    this.els.privacyModal.classList.add('hidden');
   }
 
   private openAccountModal(promptMode: 'standard' | 'milestone' = 'standard'): void {
@@ -2842,8 +3718,10 @@ export class RiggedApp {
     this.renderer.clearShake();
     this.homeAttract.clearShake();
     this.els.accountError.classList.add('hidden');
+    this.els.accountInfo.classList.add('hidden');
     this.els.accountSuccess.classList.add('hidden');
     this.els.authPasswordInput.value = '';
+    this.setPasswordVisible(false);
     if (promptMode === 'milestone') {
       this.authFormMode = 'signup';
     }
@@ -2855,7 +3733,9 @@ export class RiggedApp {
     this.accountOpen = false;
     this.els.accountModal.classList.add('hidden');
     this.els.accountError.classList.add('hidden');
+    this.els.accountInfo.classList.add('hidden');
     this.els.accountSuccess.classList.add('hidden');
+    this.setPasswordVisible(false);
     const nextIdx = this.pendingNextRoomIndex;
     this.pendingNextRoomIndex = null;
     this.accountPromptMode = 'standard';
@@ -2864,28 +3744,42 @@ export class RiggedApp {
     }
   }
 
+  private setPasswordVisible(visible: boolean): void {
+    this.els.authPasswordInput.type = visible ? 'text' : 'password';
+    this.els.btnAuthTogglePassword.setAttribute('aria-pressed', String(visible));
+    const label = visible ? 'Hide password' : 'Show password';
+    this.els.btnAuthTogglePassword.setAttribute('aria-label', label);
+    this.els.btnAuthTogglePassword.title = label;
+    this.els.btnAuthTogglePassword.innerHTML = visible
+      ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.2 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.7 10.7 0 0 1 12 5c6.2 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.8-7 10-7 10 7 10 7-3.8 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>';
+  }
+
   private setAuthFormMode(mode: 'signin' | 'signup', clearError = true): void {
     this.authFormMode = mode;
     const isSignUp = mode === 'signup';
     this.els.btnAuthModeSignIn.classList.toggle('is-active', !isSignUp);
     this.els.btnAuthModeSignUp.classList.toggle('is-active', isSignUp);
     this.els.authNameInput.classList.toggle('hidden', !isSignUp);
+    this.els.btnAuthForgot.classList.toggle('hidden', isSignUp);
     this.els.authPasswordInput.autocomplete = isSignUp ? 'new-password' : 'current-password';
     if (!this.accountBusy) {
       this.els.btnAuthEmailSubmit.textContent = isSignUp ? 'Create Account' : 'Sign In with Email';
     }
     if (clearError) {
       this.els.accountError.classList.add('hidden');
+      this.els.accountInfo.classList.add('hidden');
     }
   }
 
   private setAccountBusy(
     busy: boolean,
-    action?: 'google' | 'signin' | 'signup' | 'sync' | 'signout',
+    action?: 'google' | 'signin' | 'signup' | 'reset' | 'sync' | 'signout',
   ): void {
     this.accountBusy = busy;
     this.els.btnAuthGoogle.disabled = busy;
     this.els.btnAuthEmailSubmit.disabled = busy;
+    this.els.btnAuthForgot.disabled = busy;
     this.els.btnAccountSync.disabled = busy;
     this.els.btnAccountSignOut.disabled = busy;
     this.els.btnSettingsSignOut.disabled = busy;
@@ -2897,6 +3791,8 @@ export class RiggedApp {
         this.els.btnAuthEmailSubmit.innerHTML = '<span class="btn-spinner dark"></span><span>Creating account...</span>';
       } else if (action === 'signin') {
         this.els.btnAuthEmailSubmit.innerHTML = '<span class="btn-spinner dark"></span><span>Signing in...</span>';
+      } else if (action === 'reset') {
+        this.els.btnAuthForgot.textContent = 'Sending reset link...';
       } else if (action === 'sync') {
         this.els.btnAccountSync.innerHTML = '<span class="btn-spinner dark"></span><span>Syncing...</span>';
       } else if (action === 'signout') {
@@ -2907,6 +3803,7 @@ export class RiggedApp {
       this.els.btnAuthGoogle.innerHTML = '<span class="google-g">G</span><span>Continue with Google</span>';
       this.els.btnAuthEmailSubmit.textContent =
         this.authFormMode === 'signup' ? 'Create Account' : 'Sign In with Email';
+      this.els.btnAuthForgot.textContent = 'Forgot password?';
       this.els.btnAccountSync.textContent = '↻ Sync Now';
       this.els.btnAccountSignOut.textContent = 'Sign Out';
       this.els.btnSettingsSignOut.textContent = 'Sign Out';
@@ -2932,10 +3829,34 @@ export class RiggedApp {
   }
 
   private showAccountError(msg: string): void {
+    this.els.accountInfo.classList.add('hidden');
     this.els.accountError.textContent = msg;
     this.els.accountError.classList.remove('hidden');
     soundEngine.playDeath();
     this.els.accountError.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  }
+
+  private async handleForgotPassword(): Promise<void> {
+    if (this.accountBusy) return;
+    const email = this.els.authEmailInput.value.trim();
+    if (!email || !email.includes('@')) {
+      this.showAccountError('Enter your email address above, then tap Forgot password?');
+      this.els.authEmailInput.focus();
+      return;
+    }
+    this.els.accountError.classList.add('hidden');
+    this.els.accountInfo.classList.add('hidden');
+    this.setAccountBusy(true, 'reset');
+    try {
+      await this.withAuthTimeout(getBackendServices().auth.sendPasswordReset(email));
+      this.els.accountInfo.textContent = `✓ Password reset email sent to ${email}. Check your inbox or spam folder.`;
+      this.els.accountInfo.classList.remove('hidden');
+      this.showToast('Password reset email sent!');
+    } catch (err) {
+      this.showAccountError(formatAuthError(err));
+    } finally {
+      this.setAccountBusy(false);
+    }
   }
 
   private showAccountSuccess(msg: string): void {
@@ -3079,6 +4000,9 @@ export class RiggedApp {
       if (this.mode === 'splash') {
         this.syncSplashUI();
       }
+      if (this.privacyOpen) {
+        this.closePrivacyModal();
+      }
       if (this.settingsOpen) {
         this.closeSettingsModal();
       }
@@ -3087,6 +4011,37 @@ export class RiggedApp {
       this.showAccountError(formatAuthError(err));
     } finally {
       this.setAccountBusy(false);
+    }
+  }
+
+  private async handleDeleteAccount(): Promise<void> {
+    if (this.accountBusy) return;
+    if (!this.deleteAccountConfirmPending) {
+      this.deleteAccountConfirmPending = true;
+      this.els.btnSettingsDeleteAccount.textContent = '⚠️ Tap Again to Permanently Delete';
+      this.showToast('Tap Delete Account again to permanently remove your account & cloud data.');
+      return;
+    }
+    this.deleteAccountConfirmPending = false;
+    this.els.btnSettingsDeleteAccount.disabled = true;
+    this.els.btnSettingsDeleteAccount.textContent = 'Deleting account…';
+    try {
+      const auth = getBackendServices().auth;
+      await this.withAuthTimeout(auth.deleteAccount());
+      clearClearedBootcampIds();
+      this.clearedBootcampIds.clear();
+      getPlatformBridge().removeStorage(SAVE_PROGRESS_PROMPT_KEY);
+      const guest = await auth.ensureSignedIn();
+      this.currentUser = guest;
+      this.syncAccountUI();
+      if (this.mode === 'splash') this.syncSplashUI();
+      this.closeSettingsModal();
+      this.showToast('Account & cloud progress permanently deleted.');
+    } catch (err) {
+      this.showToast(formatAuthError(err));
+    } finally {
+      this.els.btnSettingsDeleteAccount.disabled = false;
+      this.els.btnSettingsDeleteAccount.textContent = '🗑️ Delete Account';
     }
   }
 
@@ -3104,7 +4059,7 @@ export class RiggedApp {
   private async submitImportedCode(): Promise<void> {
     const raw = this.els.importCodeInput.value.trim();
     if (!raw) {
-      this.els.importError.textContent = 'Paste a HURDLEFAIR:#CODE:... payload, ?r=... link, or #CODE first.';
+      this.els.importError.textContent = 'Paste a RIGGED:#CODE:... payload, ?r=... link, or #CODE first.';
       this.els.importError.classList.remove('hidden');
       return;
     }
@@ -3163,6 +4118,7 @@ export class RiggedApp {
     const clearPct =
       runs.length > 0 ? Math.round(((runs.length - trappedThisReel) / runs.length) * 100) : 0;
 
+    this.watchingFasterRuns = false;
     this.mode = 'failreel';
     this.failReelRoom = room;
     this.failReelRecord = record;
@@ -3171,6 +4127,9 @@ export class RiggedApp {
     this.els.btnReelCopy.textContent = isShareableHttpUrl()
       ? '📋 Copy Challenge Link'
       : '📋 Copy Room Code';
+    document.getElementById('btn-reel-more')?.classList.remove('hidden');
+    const doneBtn = document.getElementById('btn-reel-done');
+    if (doneBtn) doneBtn.textContent = 'Done';
     this.restartFailReelPlayback();
     this.syncModeUI();
   }
@@ -3433,6 +4392,9 @@ export class RiggedApp {
     this.els.failReelDock.classList.toggle('hidden', !isFailReel);
     this.els.verifyBar.classList.toggle('hidden', !isVerify);
     this.els.challengeWinBanner.classList.add('hidden');
+    if (!isPlay) {
+      this.hideLevelClearPill();
+    }
 
     if (isPlay && this.isChallengeUrlRoom) {
       const code = this.activeRoom.code ?? 'CUSTOM';
@@ -3709,19 +4671,25 @@ export class RiggedApp {
       this.inboxOpen ||
       this.pauseOpen ||
       this.levelsOpen ||
+      this.communityOpen ||
+      this.scorecardOpen ||
       this.proModalOpen ||
       this.settingsOpen ||
+      this.privacyOpen ||
       this.accountOpen ||
       this.layoutPickerOpen ||
       !this.els.publishModal.classList.contains('hidden') ||
       !this.els.bootcampCompleteModal.classList.contains('hidden') ||
+      !this.els.challengeWinBanner.classList.contains('hidden') ||
       !this.els.importModal.classList.contains('hidden')
     ) {
       return;
     }
 
     if (this.mode === 'splash') {
-      this.homeAttract.stepFixedTick();
+      if (!this.bootSplashActive) {
+        this.homeAttract.stepFixedTick();
+      }
       return;
     }
 
@@ -3732,12 +4700,6 @@ export class RiggedApp {
 
     if (this.mode !== 'play' && this.mode !== 'verify') {
       return;
-    }
-
-    const touchActive = this.isTouchDockActive();
-    if (touchActive && this.input.touchMode === 'onethumb') {
-      this.els.oneThumbDirBadge.textContent =
-        this.input.oneThumbDir === 1 ? 'AUTO-RUN ▶' : '◀ AUTO-RUN';
     }
 
     if (this.respawnCountdown > 0) {
@@ -3756,26 +4718,28 @@ export class RiggedApp {
       return;
     }
 
-    const mask = this.input.sampleMask(touchActive);
+    const mask = this.input.sampleMask();
     const events = this.sim.step(mask);
 
-    // Record inputs & advance live moving death ghosts synced to player's first movement!
-    if (this.sim.hasMoved) {
-      this.currentInputs.push(mask);
-      for (let i = 0; i < this.ghostSims.length; i++) {
-        const rec = this.failedRuns[i];
-        const gSim = this.ghostSims[i];
+    // Record inputs & advance live moving death + real human community ghosts synced to first movement!
+    const stepGhostList = (sims: Simulation[], runs: RecordedRun[]) => {
+      for (let i = 0; i < sims.length; i++) {
+        const rec = runs[i];
+        const gSim = sims[i];
+        if (!rec || !gSim) continue;
         if (gSim.status === 'playing') {
           if (gSim.tick < rec.inputs.length) {
             gSim.step(rec.inputs[gSim.tick]);
           }
-          // Once a ghost finishes its recorded run, end it cleanly at its death spot
+          // Once a ghost finishes its recorded run, end it cleanly at its death/finish spot
           // so it NEVER freezes mid-air with stale prevX/prevY shaking!
           if (gSim.status === 'playing' && gSim.tick >= rec.inputs.length) {
-            gSim.status = 'dead';
-            gSim.player.alive = false;
-            gSim.player.x = rec.deathX - gSim.player.w * 0.5;
-            gSim.player.y = rec.deathY - gSim.player.h * 0.5;
+            gSim.status = rec.wonAtTick >= 0 ? 'won' : 'dead';
+            if (gSim.status === 'dead') {
+              gSim.player.alive = false;
+              gSim.player.x = rec.deathX - gSim.player.w * 0.5;
+              gSim.player.y = rec.deathY - gSim.player.h * 0.5;
+            }
             gSim.player.prevX = gSim.player.x;
             gSim.player.prevY = gSim.player.y;
           }
@@ -3784,6 +4748,11 @@ export class RiggedApp {
           gSim.player.prevY = gSim.player.y;
         }
       }
+    };
+
+    if (this.sim.hasMoved) {
+      this.currentInputs.push(mask);
+      stepGhostList(this.ghostSims, this.failedRuns);
     } else {
       for (const gSim of this.ghostSims) {
         gSim.player.prevX = gSim.player.x;
@@ -3798,6 +4767,7 @@ export class RiggedApp {
     for (const ev of events) {
       if (ev.type === 'death') {
         this.deathsInRoom++;
+        this.roomDeathCauses[ev.cause] = (this.roomDeathCauses[ev.cause] ?? 0) + 1;
         const splat = this.createSurfaceSplat(ev.x, ev.y, ev.cause, ev.killerCol, ev.killerRow);
         if (splat) {
           this.splats.push(splat);
@@ -3821,6 +4791,26 @@ export class RiggedApp {
         this.syncHudValues();
         this.syncXrayVisibility();
 
+        // Throttled run submission for Community / Daily / Challenge rooms (1st death & every 5th)
+        if (
+          this.mode === 'play' &&
+          this.isChallengeUrlRoom &&
+          this.activeRoom.code &&
+          (this.deathsInRoom === 1 || this.deathsInRoom % 5 === 0)
+        ) {
+          void getBackendServices()
+            .runs.submitRun({
+              roomCode: this.activeRoom.code,
+              outcome: 'dead',
+              deathCause: ev.cause,
+              deathX: ev.x,
+              deathY: ev.y,
+              ticks: this.sim.activeTicks || this.sim.tick,
+              inputs: [...this.currentInputs],
+            })
+            .catch(() => undefined);
+        }
+
         if (!this.firstDeathTipShown && this.mode === 'play') {
           this.firstDeathTipShown = true;
           getPlatformBridge().setStorage(TIP_FIRST_DEATH_KEY, '1');
@@ -3828,13 +4818,133 @@ export class RiggedApp {
         }
       } else if (ev.type === 'checkpoint') {
         this.activeCheckpoint = { col: ev.col, row: ev.row };
+        this.activeCheckpointSnapshot = { ...ev.snapshot };
         this.activatedCheckpoints.add(`${ev.col},${ev.row}`);
+      } else if (ev.type === 'gravity_flip') {
+        const gfCol = Math.floor(ev.x / TILE_SIZE);
+        const gfRow = Math.floor(ev.y / TILE_SIZE);
+        this.triggeredGravityFlips.add(`${gfCol},${gfRow}`);
       } else if (ev.type === 'win') {
         this.winDelayCountdown = 36;
       }
     }
 
     this.syncHudValues();
+  }
+
+  private hideLevelClearPill(): void {
+    window.clearTimeout(this.levelClearPillTimer);
+    this.els.levelClearPill.classList.add('hidden');
+  }
+
+  private showLevelClearPill(data: ScorecardData): void {
+    this.lastScorecardSnapshot = data;
+    const secs = (data.clearTicks / 60).toFixed(2);
+    const label =
+      data.deaths === 0
+        ? `🏆 ${data.roomName} • 0 DEATHS (${secs}s)!`
+        : `${data.roomName} CLEARED • ${data.deaths} 💀 (${secs}s)`;
+    this.els.levelClearPillText.textContent = label;
+    this.els.levelClearPill.classList.toggle('is-gold', data.deaths === 0);
+    this.els.levelClearPill.classList.remove('hidden');
+    window.clearTimeout(this.levelClearPillTimer);
+    this.levelClearPillTimer = window.setTimeout(() => {
+      this.els.levelClearPill.classList.add('hidden');
+    }, 6500);
+  }
+
+  private buildScorecardSnapshot(
+    room: RoomData,
+    clearTicks: number,
+    deaths: number,
+    opts?: { badgeText?: string; headline?: string },
+  ): { data: ScorecardData; shareUrl?: string } {
+    const nemesisTrap = computeRoomNemesisTrap(this.roomDeathCauses);
+    let shareLabel = `RIGGED • ${room.name}`;
+    let shareUrl: string | undefined;
+
+    if (room.code) {
+      const payload = encodeRoomPayload(room.tiles, room.name);
+      const share = buildShareLinkOrCode(room.code, payload);
+      shareLabel = share.isUrl ? share.value : `RIGGED:#${room.code}`;
+      if (share.isUrl) shareUrl = share.value;
+    } else {
+      const levelUrl = buildLevelShareUrl(room.id);
+      if (levelUrl) {
+        shareLabel = levelUrl;
+        shareUrl = levelUrl;
+      } else {
+        shareLabel = `RIGGED • ${room.name} (${room.id})`;
+      }
+    }
+
+    return {
+      data: {
+        roomName: room.name,
+        subtitle: room.subtitle,
+        code: room.code,
+        levelId: room.code ? undefined : room.id,
+        cols: room.cols ?? GRID_COLS,
+        rows: room.rows ?? GRID_ROWS,
+        tiles: [...room.tiles],
+        splats: [...this.splats],
+        clearTicks,
+        deaths,
+        nemesisTrap,
+        shareLabel,
+        badgeText: opts?.badgeText,
+        headline: opts?.headline,
+      },
+      shareUrl,
+    };
+  }
+
+  private closeScorecardModal(): void {
+    this.scorecardOpen = false;
+    this.els.scorecardModal.classList.add('hidden');
+    if (this.scorecardPreviewUrl) {
+      URL.revokeObjectURL(this.scorecardPreviewUrl);
+      this.scorecardPreviewUrl = null;
+    }
+    this.scorecardPreviewBlob = null;
+    this.scorecardPreviewMeta = null;
+    this.input.clearAll();
+  }
+
+  private async shareScorecard(data: ScorecardData, explicitUrl?: string): Promise<boolean> {
+    try {
+      const blob = await renderRageScorecardPng(data);
+      const secs = (data.clearTicks / 60).toFixed(2);
+      const slug = (data.code ?? data.levelId ?? data.roomName)
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-');
+      const filename = `rigged-scorecard-${slug}.png`;
+      const text =
+        data.deaths === 0
+          ? `🏆 I cleared ${data.roomName} in ${secs}s with ZERO deaths in RIGGED! Bet you can't beat this.`
+          : `💀 I survived ${data.roomName} in ${secs}s (${data.deaths} deaths${data.nemesisTrap ? `, Nemesis: ${data.nemesisTrap}` : ''}) in RIGGED! Bet you can't beat this.`;
+      const shareUrl =
+        explicitUrl ??
+        (data.shareLabel.startsWith('http://') || data.shareLabel.startsWith('https://')
+          ? data.shareLabel
+          : undefined);
+
+      if (this.scorecardPreviewUrl) {
+        URL.revokeObjectURL(this.scorecardPreviewUrl);
+      }
+      this.scorecardPreviewBlob = blob;
+      this.scorecardPreviewMeta = { filename, text, url: shareUrl };
+      this.scorecardPreviewUrl = URL.createObjectURL(blob);
+      this.els.scorecardPreviewImg.src = this.scorecardPreviewUrl;
+      this.scorecardOpen = true;
+      this.input.clearAll();
+      this.renderer.clearShake();
+      this.els.scorecardModal.classList.remove('hidden');
+      return true;
+    } catch {
+      this.showToast('Could not generate scorecard right now.');
+      return false;
+    }
   }
 
   private finishWinTransition(): void {
@@ -3844,17 +4954,70 @@ export class RiggedApp {
     }
 
     if (this.isChallengeUrlRoom) {
+      const clearTicks = this.sim.activeTicks || this.sim.tick;
+      const snap = this.buildScorecardSnapshot(this.activeRoom, clearTicks, this.deathsInRoom, {
+        badgeText: this.activeCommunityMeta?.dailyDate ? '🔥 DAILY CLEARED' : undefined,
+      });
+      this.lastScorecardSnapshot = snap.data;
       if (this.activeRoom.code) {
         markChallengeCleared(this.activeRoom.code, this.deathsInRoom);
+        markCommunityRoomCleared(this.activeRoom.code);
         this.updateInboxBadge();
+        void getBackendServices()
+          .runs.submitRun({
+            roomCode: this.activeRoom.code,
+            outcome: 'won',
+            deathX: this.sim.player.x + this.sim.player.w * 0.5,
+            deathY: this.sim.player.y + this.sim.player.h * 0.5,
+            ticks: clearTicks,
+            inputs: [...this.currentInputs],
+          })
+          .catch(() => undefined);
       }
-      const secs = (this.sim.activeTicks / 60).toFixed(2);
-      this.els.challengeWinText.textContent = `CHALLENGE #${this.activeRoom.code ?? ''} CLEARED IN ${secs}s (${this.deathsInRoom} deaths)!`;
-      this.els.challengeWinBanner.classList.remove('hidden');
+      const isDaily = Boolean(this.activeCommunityMeta?.dailyDate);
+      const isCommunity = Boolean(this.activeCommunityMeta);
+      if (this.activeCommunityMeta?.dailyDate) {
+        markDailyRoomCleared(this.activeCommunityMeta.dailyDate);
+        void this.refreshDailyRoomBanner();
+      }
+      const secs = (clearTicks / 60).toFixed(2);
+      const code = this.activeRoom.code ? `#${this.activeRoom.code}` : '';
+      const deathLabel = `${this.deathsInRoom} ${this.deathsInRoom === 1 ? 'death' : 'deaths'}`;
+      this.els.challengeWinEyebrow.textContent = isDaily
+        ? `🔥 DAILY TRAP CLEARED${code ? ` • ${code}` : ''}`
+        : isCommunity
+          ? `🌍 COMMUNITY TRAP CLEARED${code ? ` • ${code}` : ''}`
+          : `⚔️ CHALLENGE CLEARED${code ? ` • ${code}` : ''}`;
+      this.els.challengeWinTitle.textContent = this.activeRoom.name || 'Challenge Cleared!';
+      this.els.challengeWinText.textContent =
+        this.deathsInRoom === 0
+          ? `Flawless 0-death escape in ${secs}s! Dare your friends to beat it.`
+          : `Survived the traps in ${secs}s (${deathLabel}). Share your run or try for a faster clear!`;
+      this.els.challengeWinStatTime.textContent = `${secs}s`;
+      this.els.challengeWinStatDeaths.textContent =
+        this.deathsInRoom === 0 ? '🏆 0' : String(this.deathsInRoom);
+      this.els.btnWatchFasterRuns.classList.add('hidden');
+      this.els.btnBuildFromWin.classList.toggle('hidden', isDaily || isCommunity);
+      this.els.btnHomeFromWin.classList.remove('hidden');
+      this.renderer.clearShake();
+      this.input.clearAll();
+      this.els.challengeWinBanner.classList.remove('hidden', 'is-celebrating');
+      void this.els.challengeWinBanner.offsetWidth;
+      this.els.challengeWinBanner.classList.add('is-celebrating');
+      getPlatformBridge().haptic('success');
+      if (this.activeRoom.code) {
+        void this.loadFasterRunsAfterClear(this.activeRoom.code, clearTicks);
+      }
       return;
     }
 
     const clearTicks = this.sim.activeTicks || this.sim.tick;
+    const clearedRoomSnapshot = this.buildScorecardSnapshot(
+      this.activeRoom,
+      clearTicks,
+      this.deathsInRoom,
+    );
+    this.lastScorecardSnapshot = clearedRoomSnapshot.data;
     this.clearedBootcampIds.add(this.activeRoom.id);
     recordLevelBestStats(this.activeRoom.id, clearTicks, this.deathsInRoom);
     void getBackendServices()
@@ -3878,9 +5041,26 @@ export class RiggedApp {
         return;
       }
       this.startBootcampRoom(nextIndex);
+      this.showLevelClearPill(clearedRoomSnapshot.data);
     } else {
       const secs = (this.sim.activeTicks / 60).toFixed(2);
-      this.els.bootcampCompleteStats.textContent = `Level ${String(totalRooms).padStart(2, '0')} cleared in ${secs}s (${this.deathsInRoom} ${this.deathsInRoom === 1 ? 'death' : 'deaths'}). Think you can build something even nastier?`;
+      const clearedCount = rooms.filter((r) => this.clearedBootcampIds.has(r.id)).length;
+      const allCleared = clearedCount >= totalRooms;
+      const deathText = `${this.deathsInRoom} ${this.deathsInRoom === 1 ? 'death' : 'deaths'}`;
+      const levelNum = String(totalRooms).padStart(2, '0');
+      this.lastScorecardSnapshot = {
+        ...clearedRoomSnapshot.data,
+        badgeText: allCleared ? `👑 ${totalRooms}/${totalRooms} CONQUERED` : "😈 DEVIL'S FINAL CLEARED",
+      };
+      this.els.bootcampCompleteEyebrow.textContent = allCleared
+        ? `CAMPAIGN COMPLETE • ${totalRooms}/${totalRooms} LEVELS`
+        : `FINAL LEVEL CLEARED • ${clearedCount}/${totalRooms} LEVELS`;
+      this.els.bootcampCompleteTitle.textContent = allCleared
+        ? '👑 You Conquered RIGGED!'
+        : "😈 You Beat The Devil's Final!";
+      this.els.bootcampCompleteStats.textContent = allCleared
+        ? `Level ${levelNum} cleared in ${secs}s (${deathText}) — all ${totalRooms} levels across 4 chapters beaten! Think you can build something even nastier?`
+        : `Level ${levelNum} cleared in ${secs}s (${deathText}). You've cleared ${clearedCount} of ${totalRooms} levels — finish the rest or build your own trap!`;
       this.renderer.clearShake();
       this.input.clearAll();
       this.els.bootcampCompleteModal.classList.remove('hidden');
@@ -4065,13 +5245,17 @@ export class RiggedApp {
       this.guideOpen ||
       this.pauseOpen ||
       this.levelsOpen ||
+      this.communityOpen ||
+      this.scorecardOpen ||
       this.proModalOpen ||
       this.settingsOpen ||
+      this.privacyOpen ||
       this.accountOpen ||
       this.inboxOpen ||
       this.layoutPickerOpen ||
       !this.els.publishModal.classList.contains('hidden') ||
       !this.els.bootcampCompleteModal.classList.contains('hidden') ||
+      !this.els.challengeWinBanner.classList.contains('hidden') ||
       !this.els.importModal.classList.contains('hidden')
     );
   }
@@ -4185,6 +5369,8 @@ export class RiggedApp {
       splats: this.splats,
       smearedAnvils: this.smearedAnvils,
       xrayActive: this.xrayActive,
+      deathsInRoom: this.deathsInRoom,
+      triggeredGravityFlips: this.triggeredGravityFlips,
       hitStopActive: this.hitStopCountdown > 0,
       hitStopFrame,
       respawnFlash: this.respawnCountdown > 0 ? this.respawnCountdown / RESPAWN_TICKS : 0,
@@ -4199,7 +5385,6 @@ export class RiggedApp {
       onboardingCue: showDiegeticCue
         ? {
             isTouch: this.isTouchDockActive(),
-            touchMode: this.input.touchMode,
           }
         : null,
       frameTime: now,

@@ -7,12 +7,15 @@ import {
   INPUT_RIGHT,
   TILE_SIZE,
   Tile,
+  type CheckpointSnapshot,
   type DeathCause,
   type RoomData,
   type RoomEvent,
   type SimEvent,
   type TileType,
 } from './types.ts';
+
+export type { CheckpointSnapshot } from './types.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -221,6 +224,7 @@ export interface MovingChunkState {
 
 export interface SimulationOptions {
   checkpointSpawn?: { col: number; row: number } | null;
+  checkpointSnapshot?: CheckpointSnapshot | null;
   activatedCheckpoints?: ReadonlySet<string>;
 }
 
@@ -332,6 +336,7 @@ export class Simulation {
   player: PlayerState;
   tileMutationVersion = 0;
   activeCheckpoint: { col: number; row: number } | null = null;
+  activeCheckpointSnapshot: CheckpointSnapshot | null = null;
 
   ghostFloors: GhostFloorState[] = [];
   runningDoors: RunningDoorState[] = [];
@@ -353,6 +358,7 @@ export class Simulation {
   private popWallMap = new Map<number, PopWallState>();
   private firedEvents = new Map<string, number>();
   private initialCheckpointSpawn: { col: number; row: number } | null;
+  private initialCheckpointSnapshot: CheckpointSnapshot | null;
   private preActivatedCheckpoints: ReadonlySet<string>;
 
   constructor(room: RoomData, opts?: SimulationOptions) {
@@ -362,8 +368,16 @@ export class Simulation {
     this.worldWidth = this.cols * TILE_SIZE;
     this.worldHeight = this.rows * TILE_SIZE;
     this.tiles = [...room.tiles];
-    this.initialCheckpointSpawn = opts?.checkpointSpawn ?? null;
-    this.activeCheckpoint = opts?.checkpointSpawn ? { ...opts.checkpointSpawn } : null;
+    this.initialCheckpointSnapshot = opts?.checkpointSnapshot ? { ...opts.checkpointSnapshot } : null;
+    this.initialCheckpointSpawn =
+      opts?.checkpointSpawn ??
+      (this.initialCheckpointSnapshot
+        ? { col: this.initialCheckpointSnapshot.col, row: this.initialCheckpointSnapshot.row }
+        : null);
+    this.activeCheckpoint = this.initialCheckpointSpawn ? { ...this.initialCheckpointSpawn } : null;
+    this.activeCheckpointSnapshot = this.initialCheckpointSnapshot
+      ? { ...this.initialCheckpointSnapshot }
+      : null;
     this.preActivatedCheckpoints = opts?.activatedCheckpoints ?? new Set();
     this.player = this.createInitialPlayer();
     this.initEntities();
@@ -371,9 +385,12 @@ export class Simulation {
 
   private findSpawnPoint(): { x: number; y: number } {
     if (this.initialCheckpointSpawn) {
+      const inverted = this.initialCheckpointSnapshot?.gravityDir === -1;
       return {
         x: this.initialCheckpointSpawn.col * TILE_SIZE + (TILE_SIZE - PLAYER_W) * 0.5,
-        y: (this.initialCheckpointSpawn.row + 1) * TILE_SIZE - PLAYER_H,
+        y: inverted
+          ? this.initialCheckpointSpawn.row * TILE_SIZE
+          : (this.initialCheckpointSpawn.row + 1) * TILE_SIZE - PLAYER_H,
       };
     }
     for (let row = 0; row < this.rows; row++) {
@@ -394,6 +411,7 @@ export class Simulation {
 
   private createInitialPlayer(): PlayerState {
     const spawn = this.findSpawnPoint();
+    const snap = this.initialCheckpointSnapshot;
     return {
       x: spawn.x,
       y: spawn.y,
@@ -404,17 +422,17 @@ export class Simulation {
       w: PLAYER_W,
       h: PLAYER_H,
       facing: 1,
-      gravityDir: 1,
+      gravityDir: snap?.gravityDir ?? 1,
       onGround: false,
       coyoteTimer: 0,
       jumpBufferTimer: 0,
       prevJumpHeld: false,
       controlLockTicks: 0,
       springLaunchTicks: 0,
-      controlsReversed: false,
-      jumpScale: 1,
-      speedScale: 1,
-      physicsModTicks: 0,
+      controlsReversed: snap?.controlsReversed ?? false,
+      jumpScale: snap?.jumpScale ?? 1,
+      speedScale: snap?.speedScale ?? 1,
+      physicsModTicks: snap?.physicsModTicks ?? 0,
       jumpCount: 0,
       scaleX: 1,
       scaleY: 1,
@@ -1344,8 +1362,50 @@ export class Simulation {
           ((p.gravityDir === 1 && Math.abs(p.y + p.h - prevBy) <= 3.5) ||
             (p.gravityDir === -1 && Math.abs(p.y - (prevBy + TILE_SIZE)) <= 3.5));
         if (standingOn) {
-          p.x += deltaX;
-          p.y += deltaY;
+          if (deltaX !== 0) {
+            p.x += deltaX;
+            const minRow = Math.floor((p.y + 1) / TILE_SIZE);
+            const maxRow = Math.floor((p.y + p.h - 1) / TILE_SIZE);
+            if (deltaX > 0) {
+              const rightCol = Math.floor((p.x + p.w) / TILE_SIZE);
+              for (let r = minRow; r <= maxRow; r++) {
+                if (this.isCellSolid(rightCol, r)) {
+                  p.x = rightCol * TILE_SIZE - p.w;
+                  break;
+                }
+              }
+            } else {
+              const leftCol = Math.floor(p.x / TILE_SIZE);
+              for (let r = minRow; r <= maxRow; r++) {
+                if (this.isCellSolid(leftCol, r)) {
+                  p.x = (leftCol + 1) * TILE_SIZE;
+                  break;
+                }
+              }
+            }
+          }
+          if (deltaY !== 0) {
+            p.y += deltaY;
+            const minCol = Math.floor((p.x + 1) / TILE_SIZE);
+            const maxCol = Math.floor((p.x + p.w - 1) / TILE_SIZE);
+            if (deltaY > 0) {
+              const bottomRow = Math.floor((p.y + p.h) / TILE_SIZE);
+              for (let c = minCol; c <= maxCol; c++) {
+                if (this.isCellSolid(c, bottomRow)) {
+                  p.y = bottomRow * TILE_SIZE - p.h;
+                  break;
+                }
+              }
+            } else {
+              const topRow = Math.floor(p.y / TILE_SIZE);
+              for (let c = minCol; c <= maxCol; c++) {
+                if (this.isCellSolid(c, topRow)) {
+                  p.y = (topRow + 1) * TILE_SIZE;
+                  break;
+                }
+              }
+            }
+          }
           carried = true;
           break;
         }
@@ -1398,13 +1458,24 @@ export class Simulation {
       if (this.rectsOverlap(p.x, p.y, p.w, p.h, tx, ty, TILE_SIZE - 12, TILE_SIZE - 6)) {
         cp.activated = true;
         cp.pulseTicks = 28;
+        const snapshot: CheckpointSnapshot = {
+          col: cp.col,
+          row: cp.row,
+          controlsReversed: p.controlsReversed,
+          gravityDir: p.gravityDir,
+          jumpScale: p.jumpScale,
+          speedScale: p.speedScale,
+          physicsModTicks: p.physicsModTicks,
+        };
         this.activeCheckpoint = { col: cp.col, row: cp.row };
+        this.activeCheckpointSnapshot = snapshot;
         events.push({
           type: 'checkpoint',
           col: cp.col,
           row: cp.row,
           x: cp.col * TILE_SIZE + TILE_SIZE * 0.5,
           y: cp.row * TILE_SIZE + TILE_SIZE * 0.4,
+          snapshot,
         });
       }
     }

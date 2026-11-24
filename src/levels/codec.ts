@@ -117,20 +117,85 @@ export function decodeRoomPayload(payload: string): RoomData | null {
 }
 
 export function formatShareableCode(code: string, payload: string): string {
-  return `HURDLEFAIR:#${code}:${payload}`;
+  return `RIGGED:#${code}:${payload}`;
 }
 
-export function isShareableHttpUrl(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.location.protocol === 'http:' || window.location.protocol === 'https:';
+function isLocalHostname(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '::1' ||
+    h === '[::1]' ||
+    h === '0.0.0.0' ||
+    h.endsWith('.local')
+  );
 }
 
-export function buildShareUrl(payload: string): string {
-  if (!isShareableHttpUrl()) {
+function parseSafePublicOrigin(rawUrl: string | undefined | null): string | null {
+  if (!rawUrl || !rawUrl.trim()) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (isLocalHostname(parsed.hostname)) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function readConfiguredShareOrigin(): string | undefined {
+  try {
+    const meta = import.meta as unknown as { env?: Record<string, string | undefined> };
+    return meta?.env?.VITE_SHARE_ORIGIN;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves a safe public HTTP(S) origin for shareable challenge/level links.
+ * 1. Explicit `VITE_SHARE_ORIGIN` env override (must be non-localhost HTTP(S)).
+ * 2. Live `window.location.origin` when hosted on a public non-localhost HTTP(S) domain.
+ * 3. Returns `null` on Capacitor `https://localhost`, local Vite dev, `file:`, or Node —
+ *    ensuring users NEVER copy broken `localhost` links!
+ */
+export function resolveShareOrigin(
+  envOriginOverride?: string | null,
+  locationHrefOverride?: string | null,
+): string | null {
+  const configured =
+    envOriginOverride !== undefined ? envOriginOverride : readConfiguredShareOrigin();
+  const safeConfigured = parseSafePublicOrigin(configured);
+  if (safeConfigured) return safeConfigured;
+
+  const locHref =
+    locationHrefOverride !== undefined
+      ? locationHrefOverride
+      : typeof window !== 'undefined'
+        ? window.location.href
+        : null;
+  return parseSafePublicOrigin(locHref);
+}
+
+export function isShareableHttpUrl(
+  envOriginOverride?: string | null,
+  locationHrefOverride?: string | null,
+): boolean {
+  return resolveShareOrigin(envOriginOverride, locationHrefOverride) !== null;
+}
+
+export function buildShareUrl(
+  payload: string,
+  envOriginOverride?: string | null,
+  locationHrefOverride?: string | null,
+): string {
+  const origin = resolveShareOrigin(envOriginOverride, locationHrefOverride);
+  if (!origin) {
     const decoded = decodeRoomPayload(payload);
     return formatShareableCode(decoded?.code ?? 'ROOM', payload);
   }
-  const url = new URL(window.location.href);
+  const url = new URL('/', origin);
   url.searchParams.set('r', payload);
   return url.toString();
 }
@@ -138,14 +203,44 @@ export function buildShareUrl(payload: string): string {
 export function buildShareLinkOrCode(
   code: string,
   payload: string,
+  envOriginOverride?: string | null,
+  locationHrefOverride?: string | null,
 ): { isUrl: boolean; value: string; codeString: string } {
   const codeString = formatShareableCode(code, payload);
-  if (!isShareableHttpUrl()) {
+  const origin = resolveShareOrigin(envOriginOverride, locationHrefOverride);
+  if (!origin) {
     return { isUrl: false, value: codeString, codeString };
   }
-  const url = new URL(window.location.href);
+  const url = new URL('/', origin);
   url.searchParams.set('r', payload);
   return { isUrl: true, value: url.toString(), codeString };
+}
+
+export function buildLevelShareUrl(
+  roomId: string,
+  envOriginOverride?: string | null,
+  locationHrefOverride?: string | null,
+): string | null {
+  const clean = roomId.trim();
+  if (!clean) return null;
+  const origin = resolveShareOrigin(envOriginOverride, locationHrefOverride);
+  if (!origin) return null;
+  const url = new URL('/', origin);
+  url.searchParams.set('level', clean);
+  return url.toString();
+}
+
+export function parseLevelParamFromUrl(searchOrHref: string): string | null {
+  try {
+    const trimmed = searchOrHref.trim();
+    if (!trimmed) return null;
+    const queryStr = trimmed.includes('?') ? trimmed.slice(trimmed.indexOf('?')) : `?${trimmed}`;
+    const params = new URLSearchParams(queryStr);
+    const lvl = params.get('level')?.trim();
+    return lvl && lvl.length <= 32 ? lvl : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

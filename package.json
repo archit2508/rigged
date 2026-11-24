@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "test": "node --test tests/*.test.ts",
     "verify": "node scripts/verify-bootcamp.ts",
+    "verify:campaign": "node scripts/verify-campaign.ts",
     "firebase:seed": "node scripts/seed-firestore.ts",
     "cap:sync": "npm run build && npx cap sync android",
     "cap:open": "npx cap open android"

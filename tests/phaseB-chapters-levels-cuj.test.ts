@@ -3,12 +3,23 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { OFFICIAL_CHAPTERS, CHAPTER_2_ROOMS, CHAPTER_3_ROOMS, CHAPTER_4_ROOMS } from '../src/levels/chapters.ts';
-import { Simulation } from '../src/engine/simulation.ts';
-import { GRID_COLS, GRID_ROWS, Tile } from '../src/engine/types.ts';
+import { countElevationChanges } from '../scripts/verify-campaign.ts';
+import { Simulation, tileIndex } from '../src/engine/simulation.ts';
+import {
+  GRID_COLS,
+  GRID_ROWS,
+  INPUT_RIGHT,
+  Tile,
+  type CheckpointSnapshot,
+  type RoomData,
+} from '../src/engine/types.ts';
+import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
 import { setPlatformBridge, type PlatformBridge } from '../src/platform/bridge.ts';
 import {
+  hasSharedViralChallenge,
   isProPackUnlocked,
   loadAllLevelStats,
+  markViralChallengeShared,
   recordLevelBestStats,
   setProPackUnlocked,
 } from '../src/storage/inbox.ts';
@@ -26,13 +37,14 @@ function createMemoryBridge(): PlatformBridge {
     removeStorage: (k) => void store.delete(k),
     copyToClipboard: async () => true,
     share: async () => true,
+    shareImage: async () => true,
     haptic: () => undefined,
     triggerRewardedHint: async () => true,
   };
 }
 
 describe('Phase B — 4-Chapter 24-Level Campaign Integrity CUJs', () => {
-  it('ships 4 Chapters (24 levels total): 3 Free chapters + 1 Paid Pro chapter with Level 19 Free Teaser', () => {
+  it('ships 4 Chapters (24 levels total): all 4 Chapters (including Devil Pack) free & unlocked for v1.0 launch', () => {
     assert.equal(OFFICIAL_CHAPTERS.length, 4);
     const totalRooms = OFFICIAL_CHAPTERS.reduce((sum, p) => sum + p.rooms.length, 0);
     assert.equal(totalRooms, 24);
@@ -40,15 +52,7 @@ describe('Phase B — 4-Chapter 24-Level Campaign Integrity CUJs', () => {
     assert.equal(OFFICIAL_CHAPTERS[0].tier, 'free');
     assert.equal(OFFICIAL_CHAPTERS[1].tier, 'free');
     assert.equal(OFFICIAL_CHAPTERS[2].tier, 'free');
-    assert.equal(OFFICIAL_CHAPTERS[3].tier, 'pro');
-
-    // Pro chapter has Level 19 as free playable teaser and Levels 20-24 locked with teaser clear rates
-    const proRooms = OFFICIAL_CHAPTERS[3].rooms;
-    assert.equal(proRooms[0].isFreeTeaser, true);
-    for (let i = 1; i < proRooms.length; i++) {
-      assert.ok(!proRooms[i].isFreeTeaser, `Pro level ${proRooms[i].name} should be locked`);
-      assert.ok(proRooms[i].teaserClearRate, `Pro level ${proRooms[i].name} should show teaser clear rate`);
-    }
+    assert.equal(OFFICIAL_CHAPTERS[3].tier, 'free');
   });
 
   it('validates every wide level in Chapters 2-4 has valid dimensions, Start, Exit/RunningExit, True Checkpoints & clean Sim boot', () => {
@@ -80,6 +84,194 @@ describe('Phase B — 4-Chapter 24-Level Campaign Integrity CUJs', () => {
       assert.equal(sim.status, 'playing', `${room.name} should not kill idle player at spawn`);
     }
   });
+
+  it('WS1: guarantees every Wall Dart (Tile.SIDE_SPIKE) in Chapters 1-4 has an open firing side and fixed layouts block cheese skips', () => {
+    const allRooms = OFFICIAL_CHAPTERS.flatMap((c) => c.rooms);
+    assert.equal(allRooms.length, 24);
+
+    let dartCount = 0;
+    for (const room of allRooms) {
+      const cols = room.cols ?? GRID_COLS;
+      const rows = room.rows ?? GRID_ROWS;
+      const sim = new Simulation(room);
+      // Verify zero spawn deaths across all 24 rooms
+      for (let t = 0; t < 15; t++) sim.step(0);
+      assert.equal(sim.status, 'playing', `${room.name} should not kill idle player at spawn`);
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (room.tiles[tileIndex(c, r, cols)] === Tile.SIDE_SPIKE) {
+            dartCount++;
+            const leftOpen = c - 1 >= 0 && !sim.isCellSolid(c - 1, r);
+            const rightOpen = c + 1 < cols && !sim.isCellSolid(c + 1, r);
+            assert.ok(
+              leftOpen || rightOpen,
+              `${room.name} (${room.id}) has a blocked Wall Dart at (${c},${r}) that can never fire!`,
+            );
+          }
+        }
+      }
+    }
+    assert.ok(dartCount >= 5, `Expected at least 5 Wall Darts across campaign, found ${dartCount}`);
+
+    // Spot-check the 5 specific WS1.3 fixes:
+    const byId = new Map(allRooms.map((r) => [r.id, r]));
+
+    // Level 10 (ch2-4): lower tunnel under row 5 platform is blocked at cols 5-6, row 6
+    const lv10 = byId.get('ch2-4')!;
+    const c10 = lv10.cols ?? GRID_COLS;
+    assert.equal(lv10.tiles[tileIndex(5, 6, c10)], Tile.SOLID);
+    assert.equal(lv10.tiles[tileIndex(6, 6, c10)], Tile.SOLID);
+
+    // Level 12 (ch2-6): Wall Dart moved to (26,6) facing open corridor; Pop-Wall shifted to (17,4) over pit
+    const lv12 = byId.get('ch2-6')!;
+    const c12 = lv12.cols ?? GRID_COLS;
+    assert.equal(lv12.tiles[tileIndex(26, 6, c12)], Tile.SIDE_SPIKE);
+    assert.equal(lv12.tiles[tileIndex(17, 4, c12)], Tile.POP_WALL);
+
+    // Level 16 (ch3-4): solid ceiling barrier at cols 15-17, rows 1-3 blocks ceiling hold-right skip
+    const lv16 = byId.get('ch3-4')!;
+    const c16 = lv16.cols ?? GRID_COLS;
+    for (let c = 15; c <= 17; c++) {
+      assert.equal(lv16.tiles[tileIndex(c, 1, c16)], Tile.SOLID);
+      assert.equal(lv16.tiles[tileIndex(c, 2, c16)], Tile.SOLID);
+      assert.equal(lv16.tiles[tileIndex(c, 3, c16)], Tile.SOLID);
+    }
+
+    // Level 19 (ch4-1): Pop-Wall shifted to (28,4) aligned with Pit 3 (cols 27-28)
+    const lv19 = byId.get('ch4-1')!;
+    const c19 = lv19.cols ?? GRID_COLS;
+    assert.equal(lv19.tiles[tileIndex(28, 4, c19)], Tile.POP_WALL);
+
+    // Level 22 (ch4-4): floor spike pit at cols 18-23 forces ceiling gravity flip route
+    const lv22 = byId.get('ch4-4')!;
+    const c22 = lv22.cols ?? GRID_COLS;
+    for (let c = 18; c <= 23; c++) {
+      assert.equal(lv22.tiles[tileIndex(c, 7, c22)], Tile.EMPTY);
+      assert.equal(lv22.tiles[tileIndex(c, 8, c22)], Tile.SPIKE);
+    }
+  });
+
+  it('WS1: persists controlsReversed, speedScale, jumpScale & physicsModTicks across checkpoint respawns', () => {
+    const testRoom: RoomData = {
+      id: 'ws1-cp-snapshot',
+      name: 'CP SNAPSHOT',
+      cols: 18,
+      rows: GRID_ROWS,
+      tiles: parseAsciiRoom([
+        '##################',
+        '#................#',
+        '#................#',
+        '#................#',
+        '#................#',
+        '#................#',
+        '#S..X....C....X.E#',
+        '##################',
+        '##################',
+      ]),
+      events: [
+        {
+          id: 'ws1-turbo',
+          trigger: { type: 'enter_zone', minCol: 2, maxCol: 3 },
+          action: {
+            type: 'mod_physics',
+            speedScale: 1.24,
+            jumpScale: 1.35,
+            durationTicks: 240,
+            label: 'TURBO!',
+          },
+        },
+      ],
+    };
+
+    const sim = new Simulation(testRoom);
+    let capturedSnapshot: CheckpointSnapshot | null = null;
+    for (let t = 0; t < 240; t++) {
+      // Once controls reverse at X(4,6), press INPUT_LEFT to continue moving right to C(9,6)
+      const mask = sim.player.controlsReversed ? 1 : INPUT_RIGHT;
+      const events = sim.step(mask);
+      for (const ev of events) {
+        if (ev.type === 'checkpoint') {
+          capturedSnapshot = ev.snapshot;
+        }
+      }
+      if (capturedSnapshot) break;
+    }
+
+    assert.ok(capturedSnapshot, 'Player should reach checkpoint and emit snapshot');
+    assert.equal(capturedSnapshot.col, 9);
+    assert.equal(capturedSnapshot.row, 6);
+    assert.equal(capturedSnapshot.controlsReversed, true);
+    assert.equal(capturedSnapshot.speedScale, 1.24);
+    assert.equal(capturedSnapshot.jumpScale, 1.35);
+    assert.ok(capturedSnapshot.physicsModTicks > 100);
+
+    // Respawn from checkpoint snapshot -> all modifiers must survive intact!
+    const respawned = new Simulation(testRoom, {
+      checkpointSnapshot: capturedSnapshot,
+      activatedCheckpoints: new Set(['9,6']),
+    });
+    assert.equal(respawned.player.controlsReversed, true);
+    assert.equal(respawned.player.speedScale, 1.24);
+    assert.equal(respawned.player.jumpScale, 1.35);
+    assert.equal(respawned.player.physicsModTicks, capturedSnapshot.physicsModTicks);
+
+    // Walking into the second X(14,6) should now flip controlsReversed back to false!
+    for (let t = 0; t < 180; t++) {
+      const mask = respawned.player.controlsReversed ? 1 : INPUT_RIGHT;
+      respawned.step(mask);
+      if (!respawned.player.controlsReversed) break;
+    }
+    assert.equal(respawned.player.controlsReversed, false);
+  });
+
+  it('WS1: wires subtle diegetic gravity flip shimmer after 3+ deaths or X-Ray', () => {
+    const rendererTs = readFileSync(resolve(root, 'src/engine/renderer.ts'), 'utf8');
+    assert.ok(rendererTs.includes('deathsInRoom?: number'), 'RenderOptions should accept deathsInRoom');
+    assert.ok(rendererTs.includes('triggeredGravityFlips?: ReadonlySet<string>'), 'RenderOptions should accept triggeredGravityFlips');
+    assert.ok(rendererTs.includes('(opts.deathsInRoom ?? 0) >= 3 || opts.xrayActive'), 'Gravity shimmer should trigger after 3+ deaths or X-Ray');
+    assert.ok(appTs.includes('activeCheckpointSnapshot'), 'App must persist activeCheckpointSnapshot across checkpoint respawns');
+    assert.ok(appTs.includes('triggeredGravityFlips'), 'App must track triggeredGravityFlips for diegetic shimmer');
+  });
+
+  it('WS2: enforces >=2 vertical elevation changes across Chapters 2-4 and >=2 Evil Director events across Devil Pack (Chapter 4)', () => {
+    const wideRooms = [...CHAPTER_2_ROOMS, ...CHAPTER_3_ROOMS, ...CHAPTER_4_ROOMS];
+    for (const room of wideRooms) {
+      const elev = countElevationChanges(room);
+      assert.ok(
+        elev >= 2,
+        `${room.name} (${room.id}) must have >= 2 elevation changes, got ${elev}`,
+      );
+    }
+
+    for (const room of CHAPTER_4_ROOMS) {
+      const eventCount = room.events?.length ?? 0;
+      assert.ok(
+        eventCount >= 2,
+        `Devil Pack ${room.name} (${room.id}) must include >= 2 Evil Director events, got ${eventCount}`,
+      );
+    }
+  });
+
+  it('Level 24 completion modal shows dynamic cleared/total levels instead of hardcoded 6/6 Bootcamp text', () => {
+    assert.ok(
+      !appTs.includes('BOOTCAMP CLEARED • 6/6 ROOMS'),
+      'Hardcoded 6/6 Bootcamp celebration eyebrow must be removed',
+    );
+    assert.ok(
+      appTs.includes('id="bootcamp-complete-eyebrow"'),
+      'Completion modal must dynamically update its eyebrow with cleared/total level count',
+    );
+    assert.ok(
+      appTs.includes('FINAL LEVEL CLEARED • ${clearedCount}/${totalRooms} LEVELS') &&
+        appTs.includes('CAMPAIGN COMPLETE • ${totalRooms}/${totalRooms} LEVELS'),
+      'Completion modal must handle both partial and 24/24 full campaign clears cleanly',
+    );
+    assert.ok(
+      appTs.includes('🗺️ All Levels'),
+      'Completion modal should offer All Levels navigation instead of Replay Bootcamp',
+    );
+  });
 });
 
 describe('Phase B — Mastery Stats, Pro Entitlement & LEVELS UI Contract Guards', () => {
@@ -103,9 +295,11 @@ describe('Phase B — Mastery Stats, Pro Entitlement & LEVELS UI Contract Guards
     assert.equal(s3.bestDeaths, 0);
     assert.deepEqual(loadAllLevelStats()['ch2-1'], { bestTicks: 360, bestDeaths: 0 });
 
-    // Pro pack starts locked and toggles cleanly
+    // Pro pack starts locked, unlocks via Share 1 Challenge viral unlock, and toggles cleanly
     assert.equal(isProPackUnlocked(), false);
-    setProPackUnlocked(true);
+    assert.equal(hasSharedViralChallenge(), false);
+    markViralChallengeShared();
+    assert.equal(hasSharedViralChallenge(), true);
     assert.equal(isProPackUnlocked(), true);
     setProPackUnlocked(false);
     assert.equal(isProPackUnlocked(), false);

@@ -4,11 +4,13 @@ import {
   GoogleAuthProvider,
   connectAuthEmulator,
   createUserWithEmailAndPassword,
+  deleteUser,
   getAuth,
   linkWithCredential,
   linkWithPopup,
   onAuthStateChanged as firebaseOnAuthStateChanged,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -28,6 +30,7 @@ import {
   limit as fsLimit,
   orderBy,
   query,
+  runTransaction,
   setDoc,
   where,
   type Firestore,
@@ -39,12 +42,19 @@ import {
   encodeRoomPayload,
   parseImportedRoomInput,
 } from '../levels/codec.ts';
+import {
+  COMMUNITY_SHOWCASE_ROOMS,
+  getShowcaseRoomByCode,
+  pickDeterministicDailyRoom,
+} from '../levels/communityPool.ts';
 import { encodeReplayInputs } from '../levels/replayCodec.ts';
 import {
   deleteInboxRoom,
   loadClearedBootcampIds,
+  loadCommunityStatsCache,
   loadInboxRooms,
   markBootcampCleared,
+  recordCommunityRunStats,
   upsertInboxRoom,
 } from '../storage/inbox.ts';
 import { getPlatformBridge } from '../platform/bridge.ts';
@@ -52,6 +62,8 @@ import type { FirebaseEnvConfig } from './firebaseConfig.ts';
 import type {
   AuthService,
   BackendServices,
+  CommunityRoomSummary,
+  CommunitySort,
   ContentRepository,
   HumanRunRecord,
   ProgressRepository,
@@ -227,8 +239,31 @@ class FirebaseAuthService implements AuthService {
     return profile;
   }
 
+  async sendPasswordReset(email: string): Promise<void> {
+    await sendPasswordResetEmail(this.auth, email.trim());
+  }
+
   async signOut(): Promise<void> {
     await firebaseSignOut(this.auth);
+    this.current = null;
+  }
+
+  async deleteAccount(): Promise<void> {
+    const fbUser = this.auth.currentUser;
+    if (!fbUser) return;
+    const uid = fbUser.uid;
+    try {
+      const progressSnap = await getDocs(collection(this.db, 'users', uid, 'progress'));
+      const deletions: Array<Promise<void>> = [];
+      progressSnap.forEach((docSnap) => {
+        deletions.push(deleteDoc(docSnap.ref).catch(() => undefined));
+      });
+      await Promise.all(deletions);
+      await deleteDoc(doc(this.db, 'users', uid)).catch(() => undefined);
+    } catch {
+      // Proceed to auth deletion even if Firestore cleanup hits offline
+    }
+    await deleteUser(fbUser);
     this.current = null;
   }
 
@@ -323,6 +358,11 @@ class FirebaseRoomRepository implements RoomRepository {
         playsCount: 0,
         clearsCount: 0,
         deathsCount: 0,
+        totalAttempts: 0,
+        totalClears: 0,
+        clearRate: 0,
+        isPublic: true,
+        isFeatured: false,
         status: 'active',
         createdAt: Date.now(),
       });
@@ -356,9 +396,11 @@ class FirebaseRoomRepository implements RoomRepository {
       // Offline fallback below
     }
 
-    // 2. Fallback to local Inbox / raw payload
+    // 2. Fallback to local Inbox / curated Showcase / raw payload
     const localMatch = loadInboxRooms().find((r) => r.code.toUpperCase() === clean);
     if (localMatch) return decodeRoomPayload(localMatch.payload);
+    const showcase = getShowcaseRoomByCode(clean);
+    if (showcase) return showcase;
     return parseImportedRoomInput(code);
   }
 
@@ -406,6 +448,158 @@ class FirebaseRoomRepository implements RoomRepository {
       // Ignore if offline or not yet uploaded
     }
   }
+
+  private mapDocToCommunitySummary(d: Record<string, unknown>, dailyDate?: string): CommunityRoomSummary | null {
+    if (typeof d.code !== 'string' || typeof d.payloadV2 !== 'string') return null;
+    const totalAttempts =
+      typeof d.totalAttempts === 'number'
+        ? d.totalAttempts
+        : typeof d.playsCount === 'number'
+          ? d.playsCount
+          : 0;
+    const totalClears =
+      typeof d.totalClears === 'number'
+        ? d.totalClears
+        : typeof d.clearsCount === 'number'
+          ? d.clearsCount
+          : 0;
+    const clearRate =
+      typeof d.clearRate === 'number'
+        ? Math.round(d.clearRate)
+        : totalAttempts > 0
+          ? Math.round((totalClears / totalAttempts) * 100)
+          : 0;
+    const rawHandle = typeof d.authorHandle === 'string' && d.authorHandle ? d.authorHandle : 'Creator';
+    return {
+      code: d.code,
+      name: typeof d.name === 'string' && d.name ? d.name : `Room #${d.code}`,
+      authorUid: typeof d.authorUid === 'string' ? d.authorUid : 'unknown',
+      authorHandle: rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`,
+      payload: d.payloadV2,
+      totalAttempts,
+      totalClears,
+      clearRate,
+      createdAt: typeof d.createdAt === 'number' ? d.createdAt : Date.now(),
+      isFeatured: d.isFeatured === true,
+      dailyDate,
+    };
+  }
+
+  private applyCachedFallbackStats(summary: CommunityRoomSummary): CommunityRoomSummary {
+    const delta = loadCommunityStatsCache()[summary.code.toUpperCase()];
+    if (!delta) return summary;
+    const totalAttempts = summary.totalAttempts + delta.addedAttempts;
+    const totalClears = summary.totalClears + delta.addedClears;
+    return {
+      ...summary,
+      totalAttempts,
+      totalClears,
+      clearRate: totalAttempts > 0 ? Math.round((totalClears / totalAttempts) * 100) : 0,
+    };
+  }
+
+  async listCommunityRooms(sort: CommunitySort, limit = 20): Promise<CommunityRoomSummary[]> {
+    const cloudRooms: CommunityRoomSummary[] = [];
+    try {
+      let q;
+      if (sort === 'hardest') {
+        q = query(
+          collection(this.db, 'rooms'),
+          where('isPublic', '==', true),
+          where('totalAttempts', '>=', 5),
+          orderBy('clearRate', 'asc'),
+          fsLimit(limit),
+        );
+      } else if (sort === 'featured') {
+        q = query(
+          collection(this.db, 'rooms'),
+          where('isFeatured', '==', true),
+          orderBy('createdAt', 'desc'),
+          fsLimit(limit),
+        );
+      } else {
+        q = query(
+          collection(this.db, 'rooms'),
+          where('isPublic', '==', true),
+          orderBy('createdAt', 'desc'),
+          fsLimit(limit),
+        );
+      }
+      const snap = await getDocs(q);
+      snap.forEach((docSnap) => {
+        const mapped = this.mapDocToCommunitySummary(docSnap.data() as Record<string, unknown>);
+        if (mapped) cloudRooms.push(mapped);
+      });
+
+      // Fallback featured -> newest when no rooms are featured yet
+      if (sort === 'featured' && cloudRooms.length === 0) {
+        const newestSnap = await getDocs(
+          query(
+            collection(this.db, 'rooms'),
+            where('isPublic', '==', true),
+            orderBy('createdAt', 'desc'),
+            fsLimit(limit),
+          ),
+        );
+        newestSnap.forEach((docSnap) => {
+          const mapped = this.mapDocToCommunitySummary(docSnap.data() as Record<string, unknown>);
+          if (mapped) cloudRooms.push(mapped);
+        });
+      }
+    } catch {
+      // Offline or composite index not deployed yet -> fall back smoothly to curated showcase
+    }
+
+    // Merge curated showcase rooms on Day 1 so the Community Feed is never empty
+    const byCode = new Map<string, CommunityRoomSummary>();
+    for (const r of cloudRooms) {
+      byCode.set(r.code.toUpperCase(), r);
+    }
+    for (const seed of COMMUNITY_SHOWCASE_ROOMS) {
+      const key = seed.code.toUpperCase();
+      if (!byCode.has(key)) {
+        byCode.set(key, this.applyCachedFallbackStats(seed));
+      }
+    }
+
+    const merged = [...byCode.values()];
+    if (sort === 'hardest') {
+      const qualified = merged.filter((r) => r.totalAttempts >= 5);
+      const pool = qualified.length > 0 ? qualified : merged;
+      pool.sort((a, b) => a.clearRate - b.clearRate || b.totalAttempts - a.totalAttempts);
+      return pool.slice(0, limit);
+    }
+    if (sort === 'featured') {
+      const featured = merged.filter((r) => r.isFeatured);
+      const pool = featured.length > 0 ? featured : merged;
+      pool.sort((a, b) => b.createdAt - a.createdAt);
+      return pool.slice(0, limit);
+    }
+    merged.sort((a, b) => b.createdAt - a.createdAt);
+    return merged.slice(0, limit);
+  }
+
+  async getDailyRoom(dateIso: string): Promise<CommunityRoomSummary | null> {
+    try {
+      const dailySnap = await getDoc(doc(this.db, 'dailyRooms', dateIso));
+      if (dailySnap.exists()) {
+        const roomCode = dailySnap.data().roomCode;
+        if (typeof roomCode === 'string' && roomCode.trim()) {
+          const roomSnap = await getDoc(doc(this.db, 'rooms', roomCode.trim().toUpperCase()));
+          if (roomSnap.exists()) {
+            const mapped = this.mapDocToCommunitySummary(
+              roomSnap.data() as Record<string, unknown>,
+              dateIso,
+            );
+            if (mapped) return mapped;
+          }
+        }
+      }
+    } catch {
+      // Offline or no dailyRooms doc -> deterministic bundled fallback below
+    }
+    return this.applyCachedFallbackStats(pickDeterministicDailyRoom(dateIso));
+  }
 }
 
 class FirebaseRunRepository implements RunRepository {
@@ -434,22 +628,60 @@ class FirebaseRunRepository implements RunRepository {
       inputsRle: encodeReplayInputs(req.inputs),
       createdAt: Date.now(),
     };
-    await setDoc(doc(this.db, 'rooms', code, 'runs', id), record);
+    recordCommunityRunStats(code, req.outcome);
+    try {
+      await setDoc(doc(this.db, 'rooms', code, 'runs', id), record);
+      const roomRef = doc(this.db, 'rooms', code);
+      await runTransaction(this.db, async (tx) => {
+        const snap = await tx.get(roomRef);
+        if (!snap.exists()) return;
+        const d = snap.data();
+        const prevAttempts =
+          typeof d.totalAttempts === 'number'
+            ? d.totalAttempts
+            : typeof d.playsCount === 'number'
+              ? d.playsCount
+              : 0;
+        const prevClears =
+          typeof d.totalClears === 'number'
+            ? d.totalClears
+            : typeof d.clearsCount === 'number'
+              ? d.clearsCount
+              : 0;
+        const nextAttempts = prevAttempts + 1;
+        const nextClears = prevClears + (req.outcome === 'won' ? 1 : 0);
+        const nextClearRate = Math.round((nextClears / nextAttempts) * 100);
+        tx.update(roomRef, {
+          totalAttempts: nextAttempts,
+          totalClears: nextClears,
+          clearRate: nextClearRate,
+          playsCount: nextAttempts,
+          clearsCount: nextClears,
+          deathsCount: nextAttempts - nextClears,
+        });
+      });
+    } catch {
+      // Offline or showcase fallback room not yet in Firestore -> local stats cache already updated
+    }
     return record;
   }
 
   async getRecentRuns(roomCode: string, limit = 20): Promise<HumanRunRecord[]> {
-    const code = roomCode.replace(/^#/, '').toUpperCase();
-    const snap = await getDocs(
-      query(
-        collection(this.db, 'rooms', code, 'runs'),
-        orderBy('createdAt', 'desc'),
-        fsLimit(limit),
-      ),
-    );
-    const out: HumanRunRecord[] = [];
-    snap.forEach((d) => out.push(d.data() as HumanRunRecord));
-    return out;
+    try {
+      const code = roomCode.replace(/^#/, '').toUpperCase();
+      const snap = await getDocs(
+        query(
+          collection(this.db, 'rooms', code, 'runs'),
+          orderBy('createdAt', 'desc'),
+          fsLimit(limit),
+        ),
+      );
+      const out: HumanRunRecord[] = [];
+      snap.forEach((d) => out.push(d.data() as HumanRunRecord));
+      return out;
+    } catch {
+      return [];
+    }
   }
 }
 

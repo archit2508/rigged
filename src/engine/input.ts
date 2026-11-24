@@ -1,7 +1,5 @@
 import { INPUT_JUMP, INPUT_LEFT, INPUT_RIGHT } from './types.ts';
 
-export type TouchControlMode = 'classic' | 'onethumb';
-
 /**
  * Unified keyboard + multi-touch Pointer Events input handler.
  * Tracks concurrent pointer IDs so holding Left/Right + tapping Jump works cleanly on iOS & Android.
@@ -11,12 +9,6 @@ export class InputController {
   private touchLeftPointers = new Set<number>();
   private touchRightPointers = new Set<number>();
   private touchJumpPointers = new Set<number>();
-  private oneThumbBrakePointers = new Set<number>();
-  private oneThumbJumpPointers = new Set<number>();
-
-  touchMode: TouchControlMode = 'classic';
-  oneThumbDir: 1 | -1 = 1;
-  private oneThumbBrakeActive = false;
 
   onRestart?: () => void;
   onAnyGesture?: () => void;
@@ -42,8 +34,7 @@ export class InputController {
   }
 
   resetForNewRun(): void {
-    this.oneThumbDir = 1;
-    this.oneThumbBrakeActive = false;
+    // Reserved for per-run input state resets if needed
   }
 
   clearAll(): void {
@@ -51,9 +42,6 @@ export class InputController {
     this.touchLeftPointers.clear();
     this.touchRightPointers.clear();
     this.touchJumpPointers.clear();
-    this.oneThumbBrakePointers.clear();
-    this.oneThumbJumpPointers.clear();
-    this.oneThumbBrakeActive = false;
   }
 
   private isTypingInInput(target: EventTarget | null): boolean {
@@ -88,11 +76,8 @@ export class InputController {
     this.keys.delete(e.code);
   }
 
-  // Multi-touch bindings for Classic Pad buttons
-  bindTouchButton(
-    el: HTMLElement,
-    action: 'left' | 'right' | 'jump' | 'brake' | 'onethumb_jump',
-  ): void {
+  // Multi-touch bindings for Left / Right / Jump touch controls
+  bindTouchButton(el: HTMLElement, action: 'left' | 'right' | 'jump'): void {
     const getSet = () => {
       switch (action) {
         case 'left':
@@ -101,10 +86,6 @@ export class InputController {
           return this.touchRightPointers;
         case 'jump':
           return this.touchJumpPointers;
-        case 'brake':
-          return this.oneThumbBrakePointers;
-        case 'onethumb_jump':
-          return this.oneThumbJumpPointers;
       }
     };
 
@@ -117,26 +98,15 @@ export class InputController {
         // Ignore
       }
       const set = getSet();
-      const wasEmpty = set.size === 0;
       set.add(e.pointerId);
       el.classList.add('is-pressed');
-
-      if (action === 'brake' && wasEmpty) {
-        // Holding left edge brakes; releasing or tapping flips auto-run direction!
-        this.oneThumbBrakeActive = true;
-      }
     });
 
     const release = (e: PointerEvent) => {
       const set = getSet();
-      const had = set.delete(e.pointerId);
+      set.delete(e.pointerId);
       if (set.size === 0) {
         el.classList.remove('is-pressed');
-        if (action === 'brake' && had) {
-          // Flip direction on release so holding brakes and releasing reverses cleanly!
-          this.oneThumbDir = this.oneThumbDir === 1 ? -1 : 1;
-          this.oneThumbBrakeActive = false;
-        }
       }
     };
 
@@ -148,28 +118,20 @@ export class InputController {
   /**
    * Sample deterministic 3-bit input mask for the current 60Hz tick.
    */
-  sampleMask(oneThumbEnabled: boolean): number {
-    let left =
+  sampleMask(): number {
+    const left =
       this.keys.has('ArrowLeft') ||
       this.keys.has('KeyA') ||
       this.touchLeftPointers.size > 0;
-    let right =
+    const right =
       this.keys.has('ArrowRight') ||
       this.keys.has('KeyD') ||
       this.touchRightPointers.size > 0;
-    let jump =
+    const jump =
       this.keys.has('Space') ||
       this.keys.has('ArrowUp') ||
       this.keys.has('KeyW') ||
-      this.touchJumpPointers.size > 0 ||
-      this.oneThumbJumpPointers.size > 0;
-
-    if (oneThumbEnabled && this.touchMode === 'onethumb' && !left && !right) {
-      if (!this.oneThumbBrakeActive && this.oneThumbBrakePointers.size === 0) {
-        if (this.oneThumbDir === 1) right = true;
-        else left = true;
-      }
-    }
+      this.touchJumpPointers.size > 0;
 
     let mask = 0;
     if (left) mask |= INPUT_LEFT;

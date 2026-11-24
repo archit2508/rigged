@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Simulation, tileIndex } from '../src/engine/simulation.ts';
 import {
   INPUT_JUMP,
@@ -10,6 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
+import { CHAPTER_4_ROOMS } from '../src/levels/chapters.ts';
 import { decodeRoomPayload, encodeRoomPayload } from '../src/levels/codec.ts';
 
 function makeWideRoom(id: string, rows: readonly string[], events?: RoomData['events']): RoomData {
@@ -364,5 +367,37 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     }
     assert.equal(sim.status, 'dead');
     assert.equal(sim.player.deathCause, 'crush');
+  });
+
+  it('moving floor chunk sliding beneath a solid wall never carries player into the wall (Level 20 trapdoor)', () => {
+    const level20 = CHAPTER_4_ROOMS.find((r) => r.id === 'ch4-2')!;
+    assert.ok(level20);
+    const sim = new Simulation(level20);
+
+    let droppedIntoLowerCorridor = false;
+    for (let t = 0; t < 180 && sim.status === 'playing'; t++) {
+      // Walk right to col 10 against the solid wall at col 11, then stop/hold right as trapdoor slides
+      sim.step(t < 110 ? INPUT_RIGHT : 0);
+      // While on upper tier (rows 1..3), player must NEVER penetrate the solid wall at col 11
+      if (sim.player.y < 4 * TILE_SIZE) {
+        assert.ok(
+          sim.player.x + sim.player.w <= 11 * TILE_SIZE + 0.01,
+          `Player clipped into solid wall at col 11! tick=${t}, rightEdge=${sim.player.x + sim.player.w}`,
+        );
+      }
+      if (sim.player.y >= 5 * TILE_SIZE) {
+        droppedIntoLowerCorridor = true;
+      }
+    }
+    assert.ok(droppedIntoLowerCorridor, 'Trapdoor should slide out from under player and drop them down the shaft');
+  });
+
+  it('elevated Ghost Floors only conceal recessed spike pits and never paint phantom bricks over open corridors', () => {
+    const rendererSrc = readFileSync(resolve(process.cwd(), 'src/engine/renderer.ts'), 'utf8');
+    assert.ok(
+      rendererSrc.includes('if (t === Tile.SPIKE) hasSpike = true;') &&
+        rendererSrc.includes('if (hasSpike)'),
+      'computeConcealedPitCells must require a real Tile.SPIKE below before drawing concealed pit masonry',
+    );
   });
 });

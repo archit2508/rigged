@@ -9,15 +9,24 @@ import {
 import { encodeReplayInputs } from '../levels/replayCodec.ts';
 import { buildBundledSnapshot } from '../levels/contentStore.ts';
 import {
+  COMMUNITY_SHOWCASE_ROOMS,
+  getShowcaseRoomByCode,
+  pickDeterministicDailyRoom,
+} from '../levels/communityPool.ts';
+import {
   deleteInboxRoom,
   loadClearedBootcampIds,
+  loadCommunityStatsCache,
   loadInboxRooms,
   markBootcampCleared,
+  recordCommunityRunStats,
   upsertInboxRoom,
 } from '../storage/inbox.ts';
 import type {
   AuthService,
   BackendServices,
+  CommunityRoomSummary,
+  CommunitySort,
   ContentRepository,
   HumanRunRecord,
   ProgressRepository,
@@ -115,7 +124,15 @@ class LocalAuthService implements AuthService {
     throw new Error('Cloud authentication is not configured in offline mode.');
   }
 
+  async sendPasswordReset(_email: string): Promise<void> {
+    throw new Error('Password reset requires cloud authentication.');
+  }
+
   async signOut(): Promise<void> {
+    this.persistAndEmit(null);
+  }
+
+  async deleteAccount(): Promise<void> {
     this.persistAndEmit(null);
   }
 
@@ -138,7 +155,49 @@ class LocalContentRepository implements ContentRepository {
   }
 }
 
+function applyLocalStats(summary: CommunityRoomSummary): CommunityRoomSummary {
+  const cache = loadCommunityStatsCache();
+  const delta = cache[summary.code.toUpperCase()];
+  if (!delta) return summary;
+  const totalAttempts = summary.totalAttempts + delta.addedAttempts;
+  const totalClears = summary.totalClears + delta.addedClears;
+  return {
+    ...summary,
+    totalAttempts,
+    totalClears,
+    clearRate: totalAttempts > 0 ? Math.round((totalClears / totalAttempts) * 100) : 0,
+  };
+}
+
+function sortCommunitySummaries(
+  rooms: CommunityRoomSummary[],
+  sort: CommunitySort,
+  limit = 20,
+): CommunityRoomSummary[] {
+  const list = [...rooms];
+  if (sort === 'hardest') {
+    const qualified = list.filter((r) => r.totalAttempts >= 5);
+    const pool = qualified.length > 0 ? qualified : list;
+    pool.sort((a, b) => a.clearRate - b.clearRate || b.totalAttempts - a.totalAttempts);
+    return pool.slice(0, limit);
+  }
+  if (sort === 'featured') {
+    const featured = list.filter((r) => r.isFeatured);
+    const pool = featured.length > 0 ? featured : list;
+    pool.sort((a, b) => b.createdAt - a.createdAt);
+    return pool.slice(0, limit);
+  }
+  list.sort((a, b) => b.createdAt - a.createdAt);
+  return list.slice(0, limit);
+}
+
 class LocalRoomRepository implements RoomRepository {
+  private auth: AuthService;
+
+  constructor(auth: AuthService) {
+    this.auth = auth;
+  }
+
   async publishVerifiedRoom(req: PublishRoomRequest): Promise<PublishRoomResult> {
     const name = req.name.trim().slice(0, 24) || 'My Evil Trap';
     const code = computeRoomCode(req.tiles);
@@ -165,6 +224,8 @@ class LocalRoomRepository implements RoomRepository {
     if (match) {
       return decodeRoomPayload(match.payload);
     }
+    const showcase = getShowcaseRoomByCode(clean);
+    if (showcase) return showcase;
     return parseImportedRoomInput(code);
   }
 
@@ -174,6 +235,41 @@ class LocalRoomRepository implements RoomRepository {
 
   async deleteMyRoom(code: string): Promise<void> {
     deleteInboxRoom(code);
+  }
+
+  async listCommunityRooms(sort: CommunitySort, limit = 20): Promise<CommunityRoomSummary[]> {
+    const map = new Map<string, CommunityRoomSummary>();
+    for (const seed of COMMUNITY_SHOWCASE_ROOMS) {
+      map.set(seed.code.toUpperCase(), applyLocalStats(seed));
+    }
+
+    const user = this.auth.getCurrentUser();
+    const myHandle = user ? `@${user.handle.replace(/^@/, '')}` : '@You';
+    const myUid = user?.uid ?? 'local-creator';
+    for (const rec of loadInboxRooms()) {
+      if ((rec.category ?? 'build') !== 'build') continue;
+      const key = rec.code.toUpperCase();
+      if (map.has(key)) continue;
+      const base: CommunityRoomSummary = {
+        code: rec.code,
+        name: rec.name,
+        authorUid: myUid,
+        authorHandle: myHandle,
+        payload: rec.payload,
+        totalAttempts: 0,
+        totalClears: 0,
+        clearRate: 0,
+        createdAt: rec.createdAt,
+        isFeatured: false,
+      };
+      map.set(key, applyLocalStats(base));
+    }
+
+    return sortCommunitySummaries([...map.values()], sort, limit);
+  }
+
+  async getDailyRoom(dateIso: string): Promise<CommunityRoomSummary | null> {
+    return applyLocalStats(pickDeterministicDailyRoom(dateIso));
   }
 }
 
@@ -221,6 +317,7 @@ class LocalRunRepository implements RunRepository {
     list.unshift(record);
     all[code] = list.slice(0, MAX_RUNS_PER_ROOM);
     this.writeAll(all);
+    recordCommunityRunStats(code, req.outcome);
     return record;
   }
 
@@ -283,7 +380,7 @@ export function createLocalBackendServices(): BackendServices {
     isCloudEnabled: false,
     auth,
     content: new LocalContentRepository(),
-    rooms: new LocalRoomRepository(),
+    rooms: new LocalRoomRepository(auth),
     runs: new LocalRunRepository(auth),
     progress: new LocalProgressRepository(),
   };
