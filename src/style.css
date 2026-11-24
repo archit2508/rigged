@@ -542,10 +542,20 @@ textarea {
   background: var(--accent-coral-hover);
 }
 
+.app-shell.mode-editor .hud-stat {
+  display: none;
+}
+
 .palette-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(72px, 1fr));
   gap: 6px;
+}
+
+@media (min-width: 760px) {
+  .palette-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
 }
 
 .palette-item {
@@ -816,6 +826,13 @@ textarea {
 .share-row {
   display: flex;
   gap: 8px;
+}
+
+.publish-pre-section,
+.publish-post-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .share-url-input {
@@ -1130,6 +1147,9 @@ textarea {
 
   .app-shell:not(.is-shorts-frame) {
     padding: 0;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
     background: #14100e;
   }
 
@@ -1137,6 +1157,8 @@ textarea {
     max-width: none;
     width: 100%;
     height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
     padding: 0;
     gap: 0;
   }
@@ -1148,6 +1170,8 @@ textarea {
   .app-shell:not(.is-shorts-frame) .stage-area {
     width: 100%;
     height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
     gap: 0;
     padding: 0;
   }
@@ -1155,13 +1179,16 @@ textarea {
   .app-shell:not(.is-shorts-frame) .stage-wrap {
     width: 100%;
     height: 100%;
+    max-height: 100%;
+    overflow: hidden;
     padding: 4px 0;
   }
 
   .app-shell:not(.is-shorts-frame) #game-canvas {
-    width: min(100cqw, calc(100cqh * 14 / 9));
-    max-width: none;
-    height: auto;
+    width: auto;
+    height: 100%;
+    max-width: 100%;
+    max-height: 100%;
     aspect-ratio: 14 / 9;
     border-width: 2px;
     border-radius: 10px;
@@ -2380,14 +2407,45 @@ textarea {
   }
 
   .home-title-center {
-    margin-top: 52px;
+    margin-top: 34px;
+    align-items: flex-start;
+    text-align: left;
+    align-self: flex-start;
+    max-width: 56%;
+  }
+
+  .splash-logo {
+    font-size: clamp(2rem, 10vw, 2.7rem);
+    padding: 6px 14px 8px;
   }
 
   .home-stack-btn {
-    min-width: 120px;
-    min-height: 42px;
-    padding: 9px 12px;
-    font-size: 0.8rem;
+    min-width: 118px;
+    min-height: 40px;
+    padding: 8px 11px;
+    font-size: 0.78rem;
+  }
+
+  /* Single-row portrait gameplay HUD at 390px width */
+  .hud-bar {
+    padding: 5px 8px;
+    gap: 6px;
+  }
+
+  .hud-left,
+  .hud-right {
+    gap: 5px;
+  }
+
+  .brand-tag,
+  .hud-stat .stat-label,
+  #btn-shorts,
+  #btn-pad-toggle {
+    display: none !important;
+  }
+
+  .hud-stat {
+    font-size: 0.72rem;
   }
 
   .home-icon-pill {
@@ -3938,7 +3996,7 @@ textarea {
   flex-direction: column;
   align-items: stretch;
   gap: 7px;
-  width: min(214px, 28vw);
+  width: min(244px, 30vw);
   padding: 9px 11px;
   border-radius: 13px;
   background: rgba(24, 18, 15, 0.86);
@@ -4139,11 +4197,29 @@ textarea {
 
 @media (max-width: 600px) and (orientation: portrait) {
   .splash-daily-banner {
-    top: max(134px, calc(env(safe-area-inset-top, 0px) + 114px));
-    left: max(12px, env(safe-area-inset-left, 0px));
-    width: min(176px, 48vw);
-    padding: 8px 10px;
-    gap: 6px;
+    position: relative;
+    top: auto;
+    left: auto;
+    order: 2;
+    margin-top: auto;
+    margin-bottom: 10px;
+    width: 100%;
+    max-width: 440px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    gap: 10px;
+  }
+
+  .home-bottom-bar {
+    order: 3;
+  }
+
+  .daily-play-btn {
+    flex-shrink: 0;
+    width: auto;
+    padding: 8px 12px;
   }
 }
 
@@ -4334,10 +4410,17 @@ textarea {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
+  scrollbar-color: rgba(248, 242, 232, 0.25) transparent;
+  scrollbar-width: thin;
   padding-right: 4px;
   color: #d6ccc2;
   font-size: 0.86rem;
   line-height: 1.55;
+}
+
+.import-hint code,
+.modal-desc code {
+  white-space: nowrap;
 }
 
 .privacy-modal-body p {

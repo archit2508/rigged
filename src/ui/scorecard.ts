@@ -429,7 +429,7 @@ export async function renderRageScorecardPng(data: ScorecardData): Promise<Blob>
 
   ctx.fillStyle = '#a89a8c';
   ctx.font = '800 18px "JetBrains Mono", monospace';
-  ctx.fillText('TRUST NOTHING • PLAY RIGGED ON ANDROID & WEB', W * 0.5, footY + 108);
+  ctx.fillText('PLAY FREE AT PLAYRIGGED.WEB.APP • ANDROID & WEB', W * 0.5, footY + 108);
   ctx.restore();
 
   return await new Promise<Blob>((resolve, reject) => {

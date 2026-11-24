@@ -149,7 +149,14 @@ export class RiggedApp {
   private failReelSplats: DeathSplat[] = [];
   private failReelSeed = 0;
 
-  // Published modal state
+  // Published modal state (2-step: Verify first -> explicit Publish to save to DB)
+  private pendingVerifiedRoom: {
+    name: string;
+    tiles: TileType[];
+    verifyInputs: number[];
+    verifyTicks: number;
+  } | null = null;
+  private publishBusy = false;
   private lastPublished: {
     code: string;
     name: string;
@@ -287,9 +294,15 @@ export class RiggedApp {
     touchDock: HTMLElement;
     classicPad: HTMLElement;
     publishModal: HTMLElement;
+    publishEyebrow: HTMLElement;
+    publishTitleText: HTMLElement;
     publishCode: HTMLElement;
     publishUrlInput: HTMLInputElement;
     publishDesc: HTMLElement;
+    publishPreSection: HTMLElement;
+    publishPostSection: HTMLElement;
+    btnConfirmPublish: HTMLButtonElement;
+    btnPlayPublished: HTMLButtonElement;
     btnCopyLink: HTMLButtonElement;
     bootcampCompleteModal: HTMLElement;
     bootcampCompleteEyebrow: HTMLElement;
@@ -399,7 +412,6 @@ export class RiggedApp {
     btnSplashBuild: HTMLButtonElement;
     btnSplashInbox: HTMLButtonElement;
     splashInboxBadge: HTMLElement;
-    btnSplashLoad: HTMLButtonElement;
     btnSplashBootcampAlt: HTMLButtonElement;
   };
 
@@ -582,10 +594,6 @@ export class RiggedApp {
                 <span class="stack-label">INBOX</span>
                 <span class="badge hidden" id="splash-inbox-badge">0</span>
               </button>
-              <button class="home-stack-btn" id="btn-splash-load" type="button">
-                <span class="stack-icon">📥</span>
-                <span class="stack-label">LOAD</span>
-              </button>
             </nav>
 
             <!-- Bottom Action Bar: PLAY & HOW TO PLAY -->
@@ -597,7 +605,7 @@ export class RiggedApp {
                   <span class="splash-new-tag hidden" id="splash-howto-badge">START HERE</span>
                 </button>
               </div>
-              <button class="splash-link-btn hidden" id="btn-splash-bootcamp-alt" type="button">Play Bootcamp instead →</button>
+              <button class="splash-link-btn hidden" id="btn-splash-bootcamp-alt" type="button">Play Campaign instead →</button>
             </div>
           </div>
         </section>
@@ -643,11 +651,11 @@ export class RiggedApp {
           <!-- Contextual Banners -->
           <div class="context-banner challenge-banner hidden" id="challenge-banner">
             <span id="challenge-banner-text">CHALLENGE ROOM</span>
-            <button class="banner-btn" id="btn-exit-challenge">Bootcamp</button>
+            <button class="banner-btn" id="btn-exit-challenge">Campaign</button>
           </div>
 
           <div class="context-banner verify-banner hidden" id="verify-bar">
-            <span>VERIFY MODE — BEAT YOUR OWN ROOM TO PUBLISH</span>
+            <span>VERIFY MODE — BEAT YOUR OWN ROOM TO UNLOCK PUBLISH</span>
             <button class="banner-btn" id="btn-back-edit">← Edit</button>
           </div>
 
@@ -655,7 +663,7 @@ export class RiggedApp {
           <main class="stage-area">
             <div class="room-caption-row">
               <h1 class="room-title" id="room-subtitle">ROOM 01 — Just walk right.</h1>
-              <div class="desktop-keys-hint">A/D or ←/→ Move · Space/W Jump · R Restart · Esc Pause</div>
+              <div class="desktop-keys-hint" id="desktop-keys-hint">A/D or ←/→ Move · Space/W Jump · R Restart · Esc Pause</div>
             </div>
 
             <div class="stage-wrap" id="stage-wrap">
@@ -676,7 +684,7 @@ export class RiggedApp {
             <!-- Mode B: 20-Second Room Builder Dock (bottom on desktop, right side-dock in mobile landscape) -->
             <section class="editor-dock hidden" id="editor-dock" aria-label="Room Builder">
               <div class="editor-coach" id="editor-coach">
-                <span class="editor-coach-text"><strong>Quick Guide:</strong> 1. Pick a <span class="coach-lie">LIE</span> trap → 2. Click/drag grid → 3. Hit <strong>Verify &amp; Publish</strong>!</span>
+                <span class="editor-coach-text"><strong>Quick Guide:</strong> 1. Pick a <span class="coach-lie">LIE</span> trap → 2. Click/drag grid → 3. Hit <strong>Verify</strong>!</span>
                 <div class="editor-coach-actions">
                   <button class="banner-btn" id="btn-coach-traps" type="button">? Trap Guide</button>
                 </div>
@@ -703,7 +711,7 @@ export class RiggedApp {
                 <div class="palette-grid" id="palette-grid"></div>
               </div>
               <div class="editor-hint" id="editor-hint">Click or drag on the 14×9 grid to paint. Use Erase to clear tiles.</div>
-              <button class="tool-btn verify-cta editor-verify-cta" id="btn-verify-publish">Verify &amp; Publish ▶</button>
+              <button class="tool-btn verify-cta editor-verify-cta" id="btn-verify-publish">✓ Verify ▶</button>
             </section>
 
             <!-- Mode C: Fail-Reel Playback Dock -->
@@ -759,24 +767,31 @@ export class RiggedApp {
           </div>
         </div>
 
-        <!-- Verified & Published Modal -->
+        <!-- Verified / Publish Modal (Step 1: Verify confirmation -> Step 2: Published & Shareable) -->
         <div class="modal-backdrop hidden" id="publish-modal" role="dialog" aria-modal="true" aria-labelledby="publish-title">
           <div class="modal-card">
-            <div class="modal-eyebrow">VERIFIED &amp; PUBLISHED</div>
-            <h2 id="publish-title" class="modal-title">Trap Room Ready! <span class="code-pill" id="publish-code">#000000</span></h2>
-            <p class="modal-desc" id="publish-desc">You proved it's beatable. Share this zero-server link or room code to wreck your friends—or unleash 6 victims right now.</p>
+            <div class="modal-eyebrow" id="publish-eyebrow">VERIFIED • BEATABLE ✓</div>
+            <h2 id="publish-title" class="modal-title"><span id="publish-title-text">Trap Verified!</span> <span class="code-pill hidden" id="publish-code">#000000</span></h2>
+            <p class="modal-desc" id="publish-desc">You proved it's beatable. Publish it to save to the database and get a shareable link—or keep editing.</p>
 
-            <div class="share-row">
-              <input type="text" readonly id="publish-url-input" class="share-url-input" aria-label="Shareable room link or code" />
-              <button class="tool-btn" id="btn-copy-link">📋 Copy Link</button>
+            <!-- Step 1: Explicit Publish action before saving to database -->
+            <div class="publish-pre-section" id="publish-pre-section">
+              <button class="big-victim-cta" id="btn-confirm-publish" type="button">🚀 Publish Trap</button>
             </div>
 
-            <button class="big-victim-cta" id="btn-run-victims">💀 Run 6 Blind Victims (Simulate Traffic)</button>
+            <!-- Step 2: Shown only AFTER publishing to database -->
+            <div class="publish-post-section hidden" id="publish-post-section">
+              <div class="share-row">
+                <input type="text" readonly id="publish-url-input" class="share-url-input" aria-label="Shareable room link or code" />
+                <button class="tool-btn" id="btn-copy-link" type="button">📋 Copy Link</button>
+              </div>
+              <button class="big-victim-cta" id="btn-run-victims" type="button">💀 Run 6 Blind Victims (Simulate Traffic)</button>
+            </div>
 
             <div class="modal-footer-btns">
-              <button class="tool-btn" id="btn-play-published">▶ Test Trap</button>
-              <button class="tool-btn" id="btn-edit-published">✏️ Edit More</button>
-              <button class="tool-btn" id="btn-close-publish">Close</button>
+              <button class="tool-btn hidden" id="btn-play-published" type="button">▶ Test Trap</button>
+              <button class="tool-btn" id="btn-edit-published" type="button">✏️ Keep Editing</button>
+              <button class="tool-btn" id="btn-close-publish" type="button">Close</button>
             </div>
           </div>
         </div>
@@ -1337,9 +1352,15 @@ export class RiggedApp {
       touchDock: q('touch-dock'),
       classicPad: q('classic-pad'),
       publishModal: q('publish-modal'),
+      publishEyebrow: q('publish-eyebrow'),
+      publishTitleText: q('publish-title-text'),
       publishCode: q('publish-code'),
       publishUrlInput: q<HTMLInputElement>('publish-url-input'),
       publishDesc: q('publish-desc'),
+      publishPreSection: q('publish-pre-section'),
+      publishPostSection: q('publish-post-section'),
+      btnConfirmPublish: q<HTMLButtonElement>('btn-confirm-publish'),
+      btnPlayPublished: q<HTMLButtonElement>('btn-play-published'),
       btnCopyLink: q<HTMLButtonElement>('btn-copy-link'),
       bootcampCompleteModal: q('bootcamp-complete-modal'),
       bootcampCompleteEyebrow: q('bootcamp-complete-eyebrow'),
@@ -1449,7 +1470,6 @@ export class RiggedApp {
       btnSplashBuild: q<HTMLButtonElement>('btn-splash-build'),
       btnSplashInbox: q<HTMLButtonElement>('btn-splash-inbox'),
       splashInboxBadge: q('splash-inbox-badge'),
-      btnSplashLoad: q<HTMLButtonElement>('btn-splash-load'),
       btnSplashBootcampAlt: q<HTMLButtonElement>('btn-splash-bootcamp-alt'),
     };
 
@@ -2159,12 +2179,6 @@ export class RiggedApp {
       this.openInboxDrawer();
     });
 
-    this.els.btnSplashLoad.addEventListener('click', () => {
-      soundEngine.unlock();
-      soundEngine.playClick();
-      this.openImportModal();
-    });
-
     this.els.btnSplashBootcampAlt.addEventListener('click', () => {
       soundEngine.unlock();
       soundEngine.playClick();
@@ -2472,6 +2486,12 @@ export class RiggedApp {
     this.bindEditorCanvasPointers();
 
     // Publish Modal controls
+    this.els.btnConfirmPublish.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      void this.handleConfirmPublish();
+    });
+
     this.els.btnCopyLink.addEventListener('click', async () => {
       if (!this.lastPublished) return;
       soundEngine.playClick();
@@ -3669,47 +3689,95 @@ export class RiggedApp {
     this.showToast('Beat your own room once to prove it is possible!');
   }
 
-  private async handleVerifySuccess(): Promise<void> {
+  private handleVerifySuccess(): void {
     const tiles = [...this.editor.tiles];
     const name = this.editor.roomName.trim() || 'My Evil Trap';
-    const result = await getBackendServices().rooms.publishVerifiedRoom({
+    const verifyTicks = this.sim.activeTicks || this.sim.tick;
+    const secs = (verifyTicks / 60).toFixed(2);
+
+    // Step 1: Verified locally only — do NOT write to database until the creator clicks Publish!
+    this.pendingVerifiedRoom = {
       name,
       tiles,
       verifyInputs: [...this.currentInputs],
-      verifyTicks: this.sim.activeTicks || this.sim.tick,
-    });
-    const { code, payload } = result;
-    const share = buildShareLinkOrCode(code, payload);
-
-    const publishedRoom: RoomData = {
-      id: `custom-${code}`,
-      code,
-      name: result.name,
-      subtitle: `Challenge #${code}`,
-      tiles,
-      isCustom: true,
-      verified: true,
+      verifyTicks,
     };
+    this.lastPublished = null;
+    this.publishBusy = false;
 
-    this.updateInboxBadge();
-
-    this.lastPublished = {
-      code,
-      name: result.name,
-      payload,
-      shareValue: share.value,
-      isUrl: share.isUrl,
-      room: publishedRoom,
-    };
-
-    this.els.publishCode.textContent = `#${code}`;
-    this.els.publishUrlInput.value = share.value;
-    this.els.btnCopyLink.textContent = share.isUrl ? '📋 Copy Link' : '📋 Copy Room Code';
-    this.els.publishDesc.textContent = share.isUrl
-      ? "You proved it's beatable. Share this zero-server link (or paste into LOAD) to wreck friends—or unleash 6 victims right now."
-      : "You proved it's beatable. Copy this Room Code string and paste it into LOAD to share & play—or unleash 6 victims right now.";
+    this.els.publishEyebrow.textContent = 'VERIFIED • BEATABLE ✓';
+    this.els.publishTitleText.textContent = 'Trap Verified!';
+    this.els.publishCode.classList.add('hidden');
+    this.els.publishDesc.textContent = `You proved "${name}" is beatable in ${secs}s! Publish it to save to the database and get a shareable link—or go back and keep editing.`;
+    this.els.btnConfirmPublish.disabled = false;
+    this.els.btnConfirmPublish.textContent = '🚀 Publish Trap';
+    this.els.publishPreSection.classList.remove('hidden');
+    this.els.publishPostSection.classList.add('hidden');
+    this.els.btnPlayPublished.classList.add('hidden');
     this.els.publishModal.classList.remove('hidden');
     getPlatformBridge().haptic('success');
+  }
+
+  private async handleConfirmPublish(): Promise<void> {
+    if (!this.pendingVerifiedRoom || this.publishBusy) return;
+    this.publishBusy = true;
+    this.els.btnConfirmPublish.disabled = true;
+    this.els.btnConfirmPublish.textContent = 'Publishing…';
+
+    try {
+      const pending = this.pendingVerifiedRoom;
+      const result = await getBackendServices().rooms.publishVerifiedRoom({
+        name: pending.name,
+        tiles: pending.tiles,
+        verifyInputs: pending.verifyInputs,
+        verifyTicks: pending.verifyTicks,
+      });
+      const { code, payload } = result;
+      const share = buildShareLinkOrCode(code, payload);
+
+      const publishedRoom: RoomData = {
+        id: `custom-${code}`,
+        code,
+        name: result.name,
+        subtitle: `Challenge #${code}`,
+        tiles: pending.tiles,
+        isCustom: true,
+        verified: true,
+      };
+
+      this.pendingVerifiedRoom = null;
+      this.updateInboxBadge();
+
+      this.lastPublished = {
+        code,
+        name: result.name,
+        payload,
+        shareValue: share.value,
+        isUrl: share.isUrl,
+        room: publishedRoom,
+      };
+
+      this.els.publishEyebrow.textContent = 'PUBLISHED ✓';
+      this.els.publishTitleText.textContent = 'Trap Room Live!';
+      this.els.publishCode.textContent = `#${code}`;
+      this.els.publishCode.classList.remove('hidden');
+      this.els.publishUrlInput.value = share.value;
+      this.els.btnCopyLink.textContent = share.isUrl ? '📋 Copy Link' : '📋 Copy Room Code';
+      this.els.publishDesc.textContent = share.isUrl
+        ? 'Saved! Share this playable link to trap your friends—or unleash 6 blind victims right now.'
+        : 'Saved! Copy this Room Code string and paste it into LOAD to share & play—or unleash 6 blind victims right now.';
+      this.els.publishPreSection.classList.add('hidden');
+      this.els.publishPostSection.classList.remove('hidden');
+      this.els.btnPlayPublished.classList.remove('hidden');
+      getPlatformBridge().haptic('success');
+      this.showToast(`Published Trap #${code}!`);
+    } catch {
+      this.showToast('Could not publish right now. Please try again.');
+      this.els.btnConfirmPublish.disabled = false;
+      this.els.btnConfirmPublish.textContent = '🚀 Publish Trap';
+    } finally {
+      this.publishBusy = false;
+    }
   }
 
   private openSettingsModal(): void {
@@ -4456,6 +4524,12 @@ export class RiggedApp {
     this.els.btnMobileNext.classList.toggle('hidden', !showNextArrow);
 
     let roomChipText: string;
+    const keysHint = document.getElementById('desktop-keys-hint');
+    if (keysHint) {
+      keysHint.textContent = isEditor
+        ? 'Click/Drag Paint · Right-Click Erase · Ctrl+Z Undo'
+        : 'A/D or ←/→ Move · Space/W Jump · R Restart · Esc Pause';
+    }
     if (isEditor) {
       roomChipText = 'BUILDER';
       this.els.roomSubtitle.textContent = '14×9 Troll-Room Maker — Paint traps, beat it to publish.';

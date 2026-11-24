@@ -20,13 +20,13 @@ describe('UI & E2E CUJ Contract Guards', () => {
     assert.ok(appTs.includes("private mode: AppMode = 'splash'"), 'App must boot into splash/home mode');
   });
 
-  it('Home Screen: full-screen living canvas with top-right Settings + Build/Inbox/Load stack & bottom Play/How-to-Play', () => {
+  it('Home Screen: full-screen living canvas with top-right Settings + Levels/Community/Build/Inbox stack & bottom Play/How-to-Play', () => {
     assert.ok(appTs.includes('id="home-attract-canvas"'));
     assert.ok(appTs.includes('class="home-top-right-stack"'));
     assert.ok(appTs.includes('id="btn-splash-settings"'));
     assert.ok(appTs.includes('id="btn-splash-build"'));
     assert.ok(appTs.includes('id="btn-splash-inbox"'));
-    assert.ok(appTs.includes('id="btn-splash-load"'));
+    assert.ok(appTs.includes('id="btn-inbox-load-code"'), 'Load Code remains accessible inside Inbox');
     assert.ok(appTs.includes('class="home-bottom-bar"'));
     assert.ok(appTs.includes('id="btn-splash-play"'));
     assert.ok(appTs.includes('id="btn-splash-howto"'));
@@ -66,6 +66,11 @@ describe('UI & E2E CUJ Contract Guards', () => {
     );
     assert.ok(appTs.includes('id="layout-picker-modal"'), 'Base Layout Picker modal must exist');
     assert.ok(appTs.includes('id="btn-editor-layout"'), 'Switch Layout button must exist in Builder');
+    assert.ok(
+      appTs.includes('id="btn-confirm-publish"') &&
+        appTs.includes('private async handleConfirmPublish()'),
+      'Builder must separate Verify from explicit Publish before saving to database',
+    );
   });
 
   it('Mobile Landscape ergonomics: spaced directional arrows, status-bar safe clearance & untruncated Builder trap tooltips', () => {
