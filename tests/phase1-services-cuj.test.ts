@@ -157,10 +157,14 @@ describe('Phase 1 — Dynamic ContentStore & OTA Cache CUJs', () => {
     store.subscribe(() => notified++);
 
     const updated = await store.refreshFromRemote(mockRepo);
+    const bundledTotal = OFFICIAL_CHAPTERS.reduce((sum, p) => sum + p.rooms.length, 0);
     assert.equal(updated, true);
     assert.equal(notified, 1);
     assert.equal(store.getPacksVersion(), 3);
-    assert.equal(store.getBootcampRooms().length, BOOTCAMP_ROOMS.length + 1);
+    // Smart Merge preserves Chapters 2-4 while upgrading bootcamp to 7 rooms
+    assert.equal(store.getPacks().length, OFFICIAL_CHAPTERS.length);
+    assert.equal(store.getPack('bootcamp')?.rooms.length, BOOTCAMP_ROOMS.length + 1);
+    assert.equal(store.getBootcampRooms().length, bundledTotal + 1);
     assert.equal(store.getBootcampRooms()[6].id, 'bootcamp-7');
     assert.equal(store.getBuilderStarters().length, BUILDER_STARTERS.length + 1);
 
@@ -171,13 +175,42 @@ describe('Phase 1 — Dynamic ContentStore & OTA Cache CUJs', () => {
     // Fresh ContentStore instance loads the cached v3 pack immediately (0ms offline boot!)
     const restartedStore = new ContentStore();
     assert.equal(restartedStore.getPacksVersion(), 3);
-    assert.equal(restartedStore.getBootcampRooms().length, BOOTCAMP_ROOMS.length + 1);
+    assert.equal(restartedStore.getBootcampRooms().length, bundledTotal + 1);
 
     // RoomEditorState consumes dynamic starters seamlessly
     const editor = new RoomEditorState(undefined, () => restartedStore.getBuilderStarters());
     const chosen = editor.selectStarter(3);
     assert.equal(chosen.name, 'OTA Arena');
     assert.equal(chosen.total, 4);
+
+    // Adding ONLY a brand-new Chapter 5 in Firestore appends it alongside bundled Chapters 1-4
+    const ch5Snapshot: RemoteContentSnapshot = {
+      packsVersion: 4,
+      packs: [
+        {
+          slug: 'chapter-5',
+          title: 'Overtime',
+          version: 4,
+          isActive: true,
+          sortOrder: 4,
+          rooms: [
+            {
+              id: 'ch5-1',
+              name: 'LEVEL 25',
+              subtitle: 'Cloud drop.',
+              payloadV2: encodeRoomPayload(customRoomTiles, 'LEVEL 25'),
+            },
+          ],
+        },
+      ],
+      builderStarters: [],
+      updatedAt: Date.now(),
+    };
+    const ch5Updated = restartedStore.applySnapshot(ch5Snapshot);
+    assert.equal(ch5Updated, true);
+    assert.equal(restartedStore.getPacks().length, OFFICIAL_CHAPTERS.length + 1);
+    assert.equal(restartedStore.getBootcampRooms().length, bundledTotal + 1);
+    assert.equal(restartedStore.getPack('chapter-5')?.rooms[0].id, 'ch5-1');
   });
 });
 

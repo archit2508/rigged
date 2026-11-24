@@ -155,6 +155,30 @@ export function resolveContentSnapshot(snapshot: RemoteContentSnapshot): Resolve
 }
 
 /**
+ * Merges OTA remote packs on top of bundled official chapters by `slug`:
+ * - Uploading a brand-new chapter (e.g. `chapter-5`) appends it alongside Chapters 1–4.
+ * - Uploading an existing slug (e.g. `devil-pack`) overrides that chapter cleanly.
+ * - Bundled chapters not present in Firestore remain intact offline & online.
+ */
+export function mergeWithBundledBundle(remote: ResolvedContentBundle): ResolvedContentBundle {
+  const base = buildBundledContentBundle();
+  const bySlug = new Map<string, LevelPack>();
+  for (const pack of base.packs) {
+    bySlug.set(pack.slug, pack);
+  }
+  for (const pack of remote.packs) {
+    bySlug.set(pack.slug, pack);
+  }
+  const mergedPacks = Array.from(bySlug.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+  return {
+    packsVersion: remote.packsVersion,
+    packs: mergedPacks,
+    builderStarters: remote.builderStarters,
+    updatedAt: remote.updatedAt,
+  };
+}
+
+/**
  * Cache-first dynamic content store for Official Level Packs & Builder Starters.
  * Boots in 0ms from cached OTA data (or bundled fallback), then updates silently when newer remote packs exist.
  */
@@ -173,7 +197,7 @@ export class ContentStore {
       const parsed = JSON.parse(raw) as RemoteContentSnapshot;
       const resolved = resolveContentSnapshot(parsed);
       if (resolved && resolved.packsVersion >= BUNDLED_VERSION) {
-        return resolved;
+        return mergeWithBundledBundle(resolved);
       }
     } catch {
       // Corrupt cache -> fall back cleanly to bundled levels
@@ -232,7 +256,7 @@ export class ContentStore {
     const resolved = resolveContentSnapshot(snapshot);
     if (!resolved) return false;
 
-    this.bundle = resolved;
+    this.bundle = mergeWithBundledBundle(resolved);
     getPlatformBridge().setStorage(CONTENT_CACHE_KEY, JSON.stringify(snapshot));
     for (const listener of this.listeners) {
       listener(this.bundle);
