@@ -76,5 +76,21 @@ service cloud.firestore {
         allow update, delete: if false;
       }
     }
+
+    // User-submitted UGC moderation reports (write-only from clients, admin review in Console)
+    match /roomReports/{reportId} {
+      allow create: if isSignedIn()
+        && request.resource.data.reporterUid == request.auth.uid
+        && request.resource.data.roomCode is string
+        && request.resource.data.roomCode.size() >= 1
+        && request.resource.data.roomCode.size() <= 16
+        && request.resource.data.reason is string
+        && request.resource.data.reason.size() >= 1
+        && request.resource.data.reason.size() <= 64
+        && request.resource.data.details is string
+        && request.resource.data.details.size() <= 140;
+
+      allow read, update, delete: if false;
+    }
   }
 }

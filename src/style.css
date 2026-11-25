@@ -4131,6 +4131,115 @@ textarea {
   color: #fca5a5;
 }
 
+.pause-report-btn {
+  width: 100%;
+  justify-content: center;
+  padding: 8px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.28);
+}
+
+.pause-report-btn:hover {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(239, 68, 68, 0.55);
+}
+
+.report-modal-card {
+  width: min(92vw, 420px);
+  max-height: 92dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.report-reasons-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.report-reason-btn {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--ink-light);
+  font-family: var(--font-ui);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.report-reason-btn:hover {
+  border-color: var(--border-strong);
+}
+
+.report-reason-btn.is-selected {
+  border-color: #f95738;
+  background: rgba(249, 87, 56, 0.14);
+  color: #fff7ed;
+}
+
+.report-reason-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid var(--ink-muted);
+  flex-shrink: 0;
+  position: relative;
+}
+
+.report-reason-btn.is-selected .report-reason-dot {
+  border-color: #f95738;
+  background: #f95738;
+  box-shadow: inset 0 0 0 2.5px var(--bg-surface);
+}
+
+.report-details-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-page);
+  color: var(--ink-light);
+  font-family: var(--font-ui);
+  font-size: 0.84rem;
+  outline: none;
+}
+
+.report-details-input:focus {
+  border-color: #f95738;
+}
+
+.report-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.report-submit-btn {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
+  font-weight: 800;
+}
+
+.report-submit-btn:hover {
+  background: #ef4444;
+}
+
 .community-play-btn {
   flex-shrink: 0;
   min-width: 96px;

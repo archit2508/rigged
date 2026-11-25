@@ -107,7 +107,7 @@ describe('WS4 — Safe Share Origin Fallback & ?level Deep-Link CUJs', () => {
     assert.ok(appTs.includes('parseLevelParamFromUrl('), 'App boot flow must support ?level= deep links');
 
     const mainActivityJava = readFileSync(
-      resolve(root, 'android/app/src/main/java/com/rigged/game/MainActivity.java'),
+      resolve(root, 'android/app/src/main/java/com/mangalsoft/rigged/MainActivity.java'),
       'utf8',
     );
     assert.ok(

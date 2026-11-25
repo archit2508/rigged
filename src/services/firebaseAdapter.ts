@@ -54,6 +54,7 @@ import {
   loadCommunityStatsCache,
   loadInboxRooms,
   markBootcampCleared,
+  markRoomReported,
   recordCommunityRunStats,
   upsertInboxRoom,
 } from '../storage/inbox.ts';
@@ -70,6 +71,7 @@ import type {
   PublishRoomRequest,
   PublishRoomResult,
   RemoteContentSnapshot,
+  ReportRoomRequest,
   RoomProgressRecord,
   RoomRepository,
   RunRepository,
@@ -602,6 +604,27 @@ class FirebaseRoomRepository implements RoomRepository {
       // Offline or no dailyRooms doc -> deterministic bundled fallback below
     }
     return this.applyCachedFallbackStats(pickDeterministicDailyRoom(dateIso));
+  }
+
+  async reportRoom(req: ReportRoomRequest): Promise<void> {
+    const cleanCode = req.roomCode.trim().replace(/^#/, '').toUpperCase();
+    if (!cleanCode) return;
+    markRoomReported(cleanCode);
+    try {
+      const user = await this.auth.ensureSignedIn();
+      const reportId = `${cleanCode}_${user.uid}_${Date.now()}`;
+      await setDoc(doc(this.db, 'roomReports', reportId), {
+        roomCode: cleanCode,
+        roomName: (req.roomName ?? '').slice(0, 32),
+        authorHandle: (req.authorHandle ?? '').slice(0, 32),
+        reason: req.reason.slice(0, 64),
+        details: (req.details ?? '').trim().slice(0, 140),
+        reporterUid: user.uid,
+        createdAt: Date.now(),
+      });
+    } catch {
+      // Room is already hidden locally even if offline
+    }
   }
 }
 

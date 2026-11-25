@@ -19,6 +19,7 @@ import {
   loadCommunityStatsCache,
   loadInboxRooms,
   markBootcampCleared,
+  markRoomReported,
   recordCommunityRunStats,
   upsertInboxRoom,
 } from '../storage/inbox.ts';
@@ -33,6 +34,7 @@ import type {
   PublishRoomRequest,
   PublishRoomResult,
   RemoteContentSnapshot,
+  ReportRoomRequest,
   RoomProgressRecord,
   RoomRepository,
   RunRepository,
@@ -270,6 +272,12 @@ class LocalRoomRepository implements RoomRepository {
 
   async getDailyRoom(dateIso: string): Promise<CommunityRoomSummary | null> {
     return applyLocalStats(pickDeterministicDailyRoom(dateIso));
+  }
+
+  async reportRoom(req: ReportRoomRequest): Promise<void> {
+    const cleanCode = req.roomCode.trim().replace(/^#/, '').toUpperCase();
+    if (!cleanCode) return;
+    markRoomReported(cleanCode);
   }
 }
 

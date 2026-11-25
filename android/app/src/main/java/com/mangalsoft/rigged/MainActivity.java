@@ -1,4 +1,4 @@
-package com.rigged.game;
+package com.mangalsoft.rigged;
 
 import android.content.ClipData;
 import android.content.Intent;

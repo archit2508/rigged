@@ -10,7 +10,7 @@
 rigged/
 ├── index.html                  # Mobile-ready viewport (viewport-fit=cover, user-scalable=no)
 ├── vite.config.ts              # Relative base ('./') + es2020/safari15 targets for Capacitor
-├── capacitor.config.ts         # Capacitor config (appId: com.rigged.game, webDir: dist)
+├── capacitor.config.ts         # Capacitor config (appId: com.mangalsoft.rigged, webDir: dist)
 ├── android/                    # Generated Capacitor Android project (Gradle)
 ├── scripts/
 │   └── verify-bootcamp.ts      # Headless 60Hz physics, determinism, beatability & timing verifier

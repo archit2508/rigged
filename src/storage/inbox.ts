@@ -15,6 +15,7 @@ const VIRAL_UNLOCK_KEY = 'rigged_viral_unlock_shared_v1';
 const DAILY_CLEARED_KEY = 'rigged_daily_cleared_v1';
 const COMMUNITY_CLEARED_KEY = 'rigged_community_cleared_v1';
 const COMMUNITY_STATS_KEY = 'rigged_community_stats_v1';
+const REPORTED_ROOMS_KEY = 'rigged_reported_rooms_v1';
 
 export interface CommunityRoomLocalStats {
   addedAttempts: number;
@@ -302,6 +303,27 @@ export function markCommunityRoomCleared(code: string): void {
     list.unshift(clean);
   }
   getPlatformBridge().setStorage(COMMUNITY_CLEARED_KEY, JSON.stringify(list.slice(0, 200)));
+}
+
+export function loadReportedRoomCodes(): Set<string> {
+  const raw = getPlatformBridge().getStorage(REPORTED_ROOMS_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw) as string[];
+    return new Set(Array.isArray(parsed) ? parsed.map((c) => c.toUpperCase()) : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function markRoomReported(code: string): void {
+  const clean = code.trim().replace(/^#/, '').toUpperCase();
+  if (!clean) return;
+  const list = [...loadReportedRoomCodes()];
+  if (!list.includes(clean)) {
+    list.unshift(clean);
+  }
+  getPlatformBridge().setStorage(REPORTED_ROOMS_KEY, JSON.stringify(list.slice(0, 200)));
 }
 
 export function loadCommunityStatsCache(): Record<string, CommunityRoomLocalStats> {

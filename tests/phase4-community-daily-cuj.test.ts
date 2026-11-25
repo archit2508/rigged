@@ -12,6 +12,7 @@ import { INPUT_JUMP, INPUT_RIGHT, Tile } from '../src/engine/types.ts';
 import {
   isCommunityRoomCleared,
   isDailyRoomCleared,
+  loadReportedRoomCodes,
   markCommunityRoomCleared,
   markDailyRoomCleared,
 } from '../src/storage/inbox.ts';
@@ -188,6 +189,32 @@ describe('WS3 — Daily Rigged Room & In-App Community Feed CUJs', () => {
     assert.ok(appTs.includes('communityCache'), 'Community tabs must cache results to prevent tab-switch blink');
     assert.ok(!appTs.includes('🛠️ + Build Your Own Trap'), 'Avoid low-contrast tool emoji on red coral CTA');
     assert.ok(rules.includes('match /dailyRooms/{dateIso}'), 'Firestore rules must allow public read on dailyRooms');
+    assert.ok(rules.includes('match /roomReports/{reportId}'), 'Firestore rules must allow signed-in UGC room reports');
+    assert.ok(
+      appTs.includes('id="btn-pause-report"') &&
+        appTs.includes('id="report-modal"') &&
+        appTs.includes('inappropriate_name') &&
+        appTs.includes('offensive_art') &&
+        appTs.includes('spam') &&
+        appTs.includes('other'),
+      'Pause menu must include ⚑ Report Trap opening a 4-reason Report dialog for custom/community rooms',
+    );
     assert.ok(indexes.includes('"fieldPath": "clearRate"'), 'Firestore indexes must include clearRate index for Brutal sort');
+  });
+
+  it('reports and locally hides flagged Community rooms cleanly', async () => {
+    const services = createLocalBackendServices();
+    const target = COMMUNITY_SHOWCASE_ROOMS[0];
+    assert.equal(loadReportedRoomCodes().has(target.code.toUpperCase()), false);
+
+    await services.rooms.reportRoom({
+      roomCode: target.code,
+      roomName: target.name,
+      authorHandle: target.authorHandle,
+      reason: 'offensive_art',
+      details: 'Inappropriate tile shape',
+    });
+
+    assert.equal(loadReportedRoomCodes().has(target.code.toUpperCase()), true);
   });
 });

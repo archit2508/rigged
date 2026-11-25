@@ -49,7 +49,7 @@ import { resolveLevelCardArtSrc } from './levelArt.ts';
 import { getPlatformBridge, isNativeAndroidPlatform } from '../platform/bridge.ts';
 import { formatAuthError } from '../services/authErrors.ts';
 import { getBackendServices } from '../services/localAdapter.ts';
-import type { CommunityRoomSummary, CommunitySort, UserProfile } from '../services/types.ts';
+import type { CommunityRoomSummary, CommunitySort, ReportRoomReason, UserProfile } from '../services/types.ts';
 import {
   clearClearedBootcampIds,
   deleteInboxRoom,
@@ -60,6 +60,7 @@ import {
   isProPackUnlocked,
   loadAllLevelStats,
   loadInboxRooms,
+  loadReportedRoomCodes,
   markChallengeCleared,
   markCommunityRoomCleared,
   markDailyRoomCleared,
@@ -171,6 +172,8 @@ export class RiggedApp {
   private inboxOpen = false;
   private activeInboxTab: InboxCategory = 'build';
   private pauseOpen = false;
+  private reportModalOpen = false;
+  private selectedReportReason: ReportRoomReason = 'inappropriate_name';
   private guideOpen = false;
   private guideAllowTraps = false;
   private guideOpenedFromHome = false;
@@ -246,6 +249,14 @@ export class RiggedApp {
     btnPauseGhosts: HTMLButtonElement;
     btnPauseSound: HTMLButtonElement;
     btnPauseHome: HTMLButtonElement;
+    btnPauseReport: HTMLButtonElement;
+    reportModal: HTMLElement;
+    reportRoomCode: HTMLElement;
+    reportDesc: HTMLElement;
+    reportReasonsList: HTMLElement;
+    reportDetailsInput: HTMLInputElement;
+    btnReportCancel: HTMLButtonElement;
+    btnReportSubmit: HTMLButtonElement;
     btnBuild: HTMLButtonElement;
     btnSound: HTMLButtonElement;
     btnGhosts: HTMLButtonElement;
@@ -758,6 +769,51 @@ export class RiggedApp {
                 <button class="tool-btn pause-toggle-btn" id="btn-pause-sound" type="button">🔊 Sound: ON</button>
               </div>
               <button class="tool-btn pause-home-btn" id="btn-pause-home" type="button">🏠 Return to Home Screen</button>
+              <button class="tool-btn pause-report-btn hidden" id="btn-pause-report" type="button">⚑ Report Trap</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4-Reason Report Trap Modal (UGC Moderation) -->
+        <div class="modal-backdrop hidden" id="report-modal" role="dialog" aria-modal="true" aria-labelledby="report-title">
+          <div class="modal-card report-modal-card">
+            <div class="guide-header">
+              <div>
+                <div class="modal-eyebrow">REPORT COMMUNITY TRAP</div>
+                <h2 id="report-title" class="modal-title">Report Trap <span class="code-pill" id="report-room-code">#000000</span></h2>
+              </div>
+              <button class="icon-btn" id="btn-close-report" aria-label="Close Report" type="button">✕</button>
+            </div>
+            <p class="modal-desc" id="report-desc">Why are you reporting this trap? Reported traps are immediately hidden from your feed.</p>
+            <div class="report-reasons-list" id="report-reasons-list" role="radiogroup" aria-label="Report reason">
+              <button class="report-reason-btn is-selected" type="button" data-reason="inappropriate_name" role="radio" aria-checked="true">
+                <span class="report-reason-dot"></span>
+                <span>Offensive or inappropriate name</span>
+              </button>
+              <button class="report-reason-btn" type="button" data-reason="offensive_art" role="radio" aria-checked="false">
+                <span class="report-reason-dot"></span>
+                <span>Offensive tile pattern or art</span>
+              </button>
+              <button class="report-reason-btn" type="button" data-reason="spam" role="radio" aria-checked="false">
+                <span class="report-reason-dot"></span>
+                <span>Spam or duplicate trap</span>
+              </button>
+              <button class="report-reason-btn" type="button" data-reason="other" role="radio" aria-checked="false">
+                <span class="report-reason-dot"></span>
+                <span>Other</span>
+              </button>
+            </div>
+            <input
+              type="text"
+              id="report-details-input"
+              class="report-details-input hidden"
+              maxlength="140"
+              placeholder="Optional note (max 140 chars)..."
+              aria-label="Optional report details"
+            />
+            <div class="report-modal-actions">
+              <button class="tool-btn" id="btn-report-cancel" type="button">Cancel</button>
+              <button class="tool-btn report-submit-btn" id="btn-report-submit" type="button">⚑ Submit Report</button>
             </div>
           </div>
         </div>
@@ -1300,6 +1356,14 @@ export class RiggedApp {
       btnPauseGhosts: q<HTMLButtonElement>('btn-pause-ghosts'),
       btnPauseSound: q<HTMLButtonElement>('btn-pause-sound'),
       btnPauseHome: q<HTMLButtonElement>('btn-pause-home'),
+      btnPauseReport: q<HTMLButtonElement>('btn-pause-report'),
+      reportModal: q('report-modal'),
+      reportRoomCode: q('report-room-code'),
+      reportDesc: q('report-desc'),
+      reportReasonsList: q('report-reasons-list'),
+      reportDetailsInput: q<HTMLInputElement>('report-details-input'),
+      btnReportCancel: q<HTMLButtonElement>('btn-report-cancel'),
+      btnReportSubmit: q<HTMLButtonElement>('btn-report-submit'),
       btnBuild: q<HTMLButtonElement>('btn-build'),
       btnSound: q<HTMLButtonElement>('btn-sound'),
       btnGhosts: q<HTMLButtonElement>('btn-ghosts'),
@@ -1538,6 +1602,11 @@ export class RiggedApp {
     this.input.clearAll();
     this.renderer.clearShake();
     this.els.pauseRoomLabel.textContent = this.els.roomLabel.textContent || 'PAUSED';
+    const canReport =
+      this.mode === 'play' &&
+      Boolean(this.activeRoom.isCustom && this.activeRoom.code) &&
+      !isOwnPublishedRoom(this.activeRoom.code);
+    this.els.btnPauseReport.classList.toggle('hidden', !canReport);
     this.els.pauseModal.classList.remove('hidden');
   }
 
@@ -1545,6 +1614,60 @@ export class RiggedApp {
     this.pauseOpen = false;
     this.els.pauseModal.classList.add('hidden');
     this.input.clearAll();
+  }
+
+  private selectReportReason(reason: ReportRoomReason): void {
+    this.selectedReportReason = reason;
+    const btns = this.els.reportReasonsList.querySelectorAll<HTMLButtonElement>('.report-reason-btn');
+    btns.forEach((btn) => {
+      const selected = btn.dataset.reason === reason;
+      btn.classList.toggle('is-selected', selected);
+      btn.setAttribute('aria-checked', String(selected));
+    });
+    const showDetails = reason === 'other';
+    this.els.reportDetailsInput.classList.toggle('hidden', !showDetails);
+    if (showDetails) {
+      this.els.reportDetailsInput.focus();
+    }
+  }
+
+  private openReportModal(): void {
+    const code = this.activeRoom.code;
+    if (!code) return;
+    this.reportModalOpen = true;
+    this.els.reportRoomCode.textContent = `#${code}`;
+    this.els.reportDesc.textContent = `Why are you reporting "${this.activeRoom.name}"? Reported traps are hidden from your feed.`;
+    this.els.reportDetailsInput.value = '';
+    this.els.btnReportSubmit.disabled = false;
+    this.selectReportReason('inappropriate_name');
+    this.els.reportModal.classList.remove('hidden');
+  }
+
+  private closeReportModal(): void {
+    this.reportModalOpen = false;
+    this.els.reportModal.classList.add('hidden');
+  }
+
+  private async submitTrapReport(): Promise<void> {
+    const code = this.activeRoom.code;
+    if (!code) return;
+    this.els.btnReportSubmit.disabled = true;
+    const details = this.els.reportDetailsInput.value.trim();
+    try {
+      await getBackendServices().rooms.reportRoom({
+        roomCode: code,
+        roomName: this.activeRoom.name,
+        authorHandle: this.activeCommunityMeta?.authorHandle,
+        reason: this.selectedReportReason,
+        details: details || undefined,
+      });
+    } finally {
+      this.els.btnReportSubmit.disabled = false;
+      this.closeReportModal();
+      this.closePauseModal();
+      this.openSplash();
+      this.showToast('Trap reported & hidden from your feed. Thanks!');
+    }
   }
 
   private bindGlobalEvents(): void {
@@ -1562,6 +1685,12 @@ export class RiggedApp {
     };
 
     window.addEventListener('keydown', (e) => {
+      if (this.reportModalOpen && e.code === 'Escape') {
+        e.preventDefault();
+        soundEngine.playClick();
+        this.closeReportModal();
+        return;
+      }
       if (this.scorecardOpen && e.code === 'Escape') {
         e.preventDefault();
         soundEngine.playClick();
@@ -1697,6 +1826,10 @@ export class RiggedApp {
   }
 
   private handleAndroidBack(): boolean {
+    if (this.reportModalOpen) {
+      this.closeReportModal();
+      return true;
+    }
     if (this.scorecardOpen) {
       this.closeScorecardModal();
       return true;
@@ -1885,6 +2018,46 @@ export class RiggedApp {
       soundEngine.playClick();
       this.closePauseModal();
       this.openSplash();
+    });
+
+    this.els.btnPauseReport.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      this.openReportModal();
+    });
+
+    document.getElementById('btn-close-report')?.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closeReportModal();
+    });
+
+    this.els.btnReportCancel.addEventListener('click', () => {
+      soundEngine.playClick();
+      this.closeReportModal();
+    });
+
+    this.els.reportModal.addEventListener('click', (e) => {
+      if (e.target === this.els.reportModal) {
+        soundEngine.playClick();
+        this.closeReportModal();
+      }
+    });
+
+    this.els.reportReasonsList
+      .querySelectorAll<HTMLButtonElement>('.report-reason-btn')
+      .forEach((btn) => {
+        btn.addEventListener('click', () => {
+          soundEngine.unlock();
+          soundEngine.playClick();
+          const reason = btn.dataset.reason as ReportRoomReason | undefined;
+          if (reason) this.selectReportReason(reason);
+        });
+      });
+
+    this.els.btnReportSubmit.addEventListener('click', () => {
+      soundEngine.unlock();
+      soundEngine.playClick();
+      void this.submitTrapReport();
     });
 
     // Splash Screen Settings & Levels controls (top-right stack)
@@ -3096,17 +3269,19 @@ export class RiggedApp {
   }
 
   private renderCommunityList(): void {
-    if (this.communityLoading && this.communityRooms.length === 0) {
+    const reportedCodes = loadReportedRoomCodes();
+    const visibleRooms = this.communityRooms.filter((r) => !reportedCodes.has(r.code.toUpperCase()));
+    if (this.communityLoading && visibleRooms.length === 0) {
       this.els.communityList.innerHTML = `<div class="community-empty">Loading community traps…</div>`;
       return;
     }
-    if (this.communityRooms.length === 0) {
+    if (visibleRooms.length === 0) {
       this.els.communityList.innerHTML = `<div class="community-empty">No community traps yet — publish yours to claim the top spot!</div>`;
       return;
     }
 
     this.els.communityList.innerHTML = '';
-    for (const room of this.communityRooms) {
+    for (const room of visibleRooms) {
       const cleared = isCommunityRoomCleared(room.code);
       const card = document.createElement('div');
       card.className = cleared ? 'community-card is-cleared' : 'community-card';
@@ -4745,6 +4920,7 @@ export class RiggedApp {
     if (
       this.inboxOpen ||
       this.pauseOpen ||
+      this.reportModalOpen ||
       this.levelsOpen ||
       this.communityOpen ||
       this.scorecardOpen ||
@@ -5327,6 +5503,7 @@ export class RiggedApp {
     return (
       this.guideOpen ||
       this.pauseOpen ||
+      this.reportModalOpen ||
       this.levelsOpen ||
       this.communityOpen ||
       this.scorecardOpen ||

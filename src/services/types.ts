@@ -154,6 +154,16 @@ export interface ContentRepository {
   fetchContentSnapshot(): Promise<RemoteContentSnapshot | null>;
 }
 
+export type ReportRoomReason = 'inappropriate_name' | 'offensive_art' | 'spam' | 'other';
+
+export interface ReportRoomRequest {
+  roomCode: string;
+  roomName?: string;
+  authorHandle?: string;
+  reason: ReportRoomReason;
+  details?: string;
+}
+
 export interface RoomRepository {
   publishVerifiedRoom(req: PublishRoomRequest): Promise<PublishRoomResult>;
   getRoomByCode(code: string): Promise<RoomData | null>;
@@ -161,6 +171,7 @@ export interface RoomRepository {
   deleteMyRoom(code: string): Promise<void>;
   listCommunityRooms(sort: CommunitySort, limit?: number): Promise<CommunityRoomSummary[]>;
   getDailyRoom(dateIso: string): Promise<CommunityRoomSummary | null>;
+  reportRoom(req: ReportRoomRequest): Promise<void>;
 }
 
 export interface RunRepository {
