@@ -124,6 +124,8 @@ export class RiggedApp {
   private activatedCheckpoints = new Set<string>();
   private triggeredGravityFlips = new Set<string>();
   private deathsInRoom = 0;
+  private levelTimerTicks = 0;
+  private levelTimerRunning = false;
   private roomDeathCauses: Partial<Record<DeathCause, number>> = {};
   private lastScorecardSnapshot: ScorecardData | null = null;
   private scorecardOpen = false;
@@ -3473,6 +3475,8 @@ export class RiggedApp {
     this.isChallengeUrlRoom = isChallenge;
     this.activeCommunityMeta = communityMeta;
     this.deathsInRoom = 0;
+    this.levelTimerTicks = 0;
+    this.levelTimerRunning = false;
     this.roomDeathCauses = {};
     this.failedRuns = [];
     this.fasterClearRuns = [];
@@ -3503,6 +3507,8 @@ export class RiggedApp {
       this.activeCheckpoint = null;
       this.activeCheckpointSnapshot = null;
       this.activatedCheckpoints.clear();
+      this.levelTimerTicks = 0;
+      this.levelTimerRunning = false;
     }
     this.sim = new Simulation(this.activeRoom, {
       checkpointSpawn: this.activeCheckpoint,
@@ -3811,6 +3817,8 @@ export class RiggedApp {
     this.activeRoom = this.editor.toRoomData();
     this.isChallengeUrlRoom = false;
     this.deathsInRoom = 0;
+    this.levelTimerTicks = 0;
+    this.levelTimerRunning = false;
     this.roomDeathCauses = {};
     this.failedRuns = [];
     this.splats = [];
@@ -3829,7 +3837,7 @@ export class RiggedApp {
   private handleVerifySuccess(): void {
     const tiles = [...this.editor.tiles];
     const name = this.editor.roomName.trim() || 'My Evil Trap';
-    const verifyTicks = this.sim.activeTicks || this.sim.tick;
+    const verifyTicks = this.levelTimerTicks || this.sim.activeTicks || this.sim.tick;
     const secs = (verifyTicks / 60).toFixed(2);
 
     // Step 1: Verified locally only — do NOT write to database until the creator clicks Publish!
@@ -4705,11 +4713,11 @@ export class RiggedApp {
       this.els.deathsVal.textContent = deathsText;
       this.els.mobileDeathsVal.textContent = deathsText;
     }
-    // Room timer stays at 0.00s until the player's FIRST movement input!
+    // Room timer starts on first movement and runs continuously until Exit (never resets on death/checkpoint respawn!)
     const secs =
       this.mode === 'failreel'
         ? (this.failReelTick / 60).toFixed(2)
-        : (this.sim.activeTicks / 60).toFixed(2);
+        : (this.levelTimerTicks / 60).toFixed(2);
     const timerText = `${secs}s`;
     if (timerText !== this.lastTimerText) {
       this.lastTimerText = timerText;
@@ -4900,6 +4908,10 @@ export class RiggedApp {
   private stepFixedTick(): void {
     // Freeze particles/shake during 45ms hit-stop for crunchy tactile punch!
     if (this.hitStopCountdown > 0) {
+      if ((this.mode === 'play' || this.mode === 'verify') && this.levelTimerRunning && this.winDelayCountdown === 0) {
+        this.levelTimerTicks++;
+        this.syncHudValues();
+      }
       this.hitStopCountdown--;
       if (this.hitStopCountdown === 0 && this.pendingDeathBurst) {
         const b = this.pendingDeathBurst;
@@ -4954,6 +4966,10 @@ export class RiggedApp {
     }
 
     if (this.respawnCountdown > 0) {
+      if (this.levelTimerRunning && this.winDelayCountdown === 0) {
+        this.levelTimerTicks++;
+        this.syncHudValues();
+      }
       this.respawnCountdown--;
       if (this.respawnCountdown === 0) {
         this.restartCurrentRun(false);
@@ -4971,6 +4987,13 @@ export class RiggedApp {
 
     const mask = this.input.sampleMask();
     const events = this.sim.step(mask);
+
+    if (this.sim.hasMoved) {
+      this.levelTimerRunning = true;
+    }
+    if (this.levelTimerRunning && this.winDelayCountdown === 0) {
+      this.levelTimerTicks++;
+    }
 
     // Record inputs & advance live moving death + real human community ghosts synced to first movement!
     const stepGhostList = (sims: Simulation[], runs: RecordedRun[]) => {
@@ -5206,7 +5229,7 @@ export class RiggedApp {
     }
 
     if (this.isChallengeUrlRoom) {
-      const clearTicks = this.sim.activeTicks || this.sim.tick;
+      const clearTicks = this.levelTimerTicks || this.sim.activeTicks || this.sim.tick;
       const isOwnBuild = isOwnPublishedRoom(this.activeRoom.code);
       const isDaily = Boolean(this.activeCommunityMeta?.dailyDate);
       const isCommunity = Boolean(this.activeCommunityMeta);
@@ -5227,7 +5250,7 @@ export class RiggedApp {
             deathX: this.sim.player.x + this.sim.player.w * 0.5,
             deathY: this.sim.player.y + this.sim.player.h * 0.5,
             ticks: clearTicks,
-            inputs: [...this.currentInputs],
+            inputs: this.activeCheckpoint ? [] : [...this.currentInputs],
           })
           .catch(() => undefined);
       }
@@ -5270,7 +5293,7 @@ export class RiggedApp {
       return;
     }
 
-    const clearTicks = this.sim.activeTicks || this.sim.tick;
+    const clearTicks = this.levelTimerTicks || this.sim.activeTicks || this.sim.tick;
     const clearedRoomSnapshot = this.buildScorecardSnapshot(
       this.activeRoom,
       clearTicks,
@@ -5302,7 +5325,7 @@ export class RiggedApp {
       this.startBootcampRoom(nextIndex);
       this.showLevelClearPill(clearedRoomSnapshot.data);
     } else {
-      const secs = (this.sim.activeTicks / 60).toFixed(2);
+      const secs = (clearTicks / 60).toFixed(2);
       const clearedCount = rooms.filter((r) => this.clearedBootcampIds.has(r.id)).length;
       const allCleared = clearedCount >= totalRooms;
       const deathText = `${this.deathsInRoom} ${this.deathsInRoom === 1 ? 'death' : 'deaths'}`;

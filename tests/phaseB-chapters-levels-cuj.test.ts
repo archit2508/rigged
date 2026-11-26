@@ -233,6 +233,12 @@ describe('Phase B — 4-Chapter 24-Level Campaign Integrity CUJs', () => {
     assert.ok(rendererTs.includes('triggeredGravityFlips?: ReadonlySet<string>'), 'RenderOptions should accept triggeredGravityFlips');
     assert.ok(rendererTs.includes('(opts.deathsInRoom ?? 0) >= 3 || opts.xrayActive'), 'Gravity shimmer should trigger after 3+ deaths or X-Ray');
     assert.ok(appTs.includes('activeCheckpointSnapshot'), 'App must persist activeCheckpointSnapshot across checkpoint respawns');
+    assert.ok(
+      appTs.includes('private levelTimerTicks = 0;') &&
+        appTs.includes('(this.levelTimerTicks / 60).toFixed(2)') &&
+        appTs.includes('const clearTicks = this.levelTimerTicks || this.sim.activeTicks || this.sim.tick;'),
+      'Level timer must persist across deaths & checkpoint respawns until Exit (or manual full restart)',
+    );
     assert.ok(appTs.includes('triggeredGravityFlips'), 'App must track triggeredGravityFlips for diegetic shimmer');
   });
 
