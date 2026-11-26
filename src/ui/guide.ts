@@ -90,7 +90,7 @@ export const HOWTO_SLIDES: readonly HowToSlideMeta[] = [
     title: 'Reach the green door. Trust nothing.',
     body: 'Every floor, ceiling, or exit door can be a disguised trap. Deaths are instant—watch your translucent ghost replay your last run to nail the jump.',
     bullets: [
-      'Tap Jump for a crisp short-hop; hold Jump for max height (~2.3 tiles).',
+      'Tap Jump for a quick short hop; hold Jump longer to leap higher.',
       'Disable or re-enable Death Ghosts anytime via 👻 (or inside the ⏸ Pause menu).',
       'The room timer starts on your first move; after 6 deaths, unlock Trap X-Ray for 1 run.',
     ],
@@ -98,10 +98,10 @@ export const HOWTO_SLIDES: readonly HowToSlideMeta[] = [
   {
     index: 1,
     eyebrow: 'STEP 2 OF 3 • BUILD & VERIFY',
-    title: 'Craft a troll room in 20 seconds.',
-    body: 'Hit BUILD to paint on the 14×9 grid. Tiles marked LIE look identical to normal bricks or doors in Play Mode until someone walks into them.',
+    title: 'Build your own trap room in 20 seconds.',
+    body: 'Hit BUILD to paint traps onto the grid. Tiles marked LIE look identical to normal bricks or doors in Play Mode until someone walks into them.',
     bullets: [
-      'Click & drag to paint; right-click erases instantly.',
+      'Tap or drag to paint; use Erase (or right-click on desktop) to clear.',
       'Dashed lines preview where Anvils drop, Doors run, and Gravity flips.',
       'Verify-to-Publish: beat your own room once to prove it is possible.',
     ],
@@ -113,7 +113,7 @@ export const HOWTO_SLIDES: readonly HowToSlideMeta[] = [
     body: 'After verifying, unleash 6 smart victim bots with different playstyles to test your traps and compute your room’s Clear Rate.',
     bullets: [
       'Rewatch Fail-Reels and stats anytime in INBOX.',
-      'Copy a zero-server link or RIGGED:#CODE for friends to open in LOAD.',
+      'Copy a share link or #CODE for friends to open in INBOX → LOAD.',
       'Publish verified traps to Community Traps so players worldwide can try them.',
     ],
   },
@@ -950,14 +950,14 @@ export class GuideDemoPlayer {
         const ghosts: GhostRenderFrame[] =
           this.playPhase === 'win' && this.playGhostSim
             ? [
-                {
-                  player: this.playGhostSim.player,
-                  color: '#3b82f6',
-                  label: 'Try 1',
-                  alpha: 0.48,
-                  showDeadMarker: !this.playGhostSim.player.alive,
-                },
-              ]
+              {
+                player: this.playGhostSim.player,
+                color: '#3b82f6',
+                label: 'Try 1',
+                alpha: 0.48,
+                showDeadMarker: !this.playGhostSim.player.alive,
+              },
+            ]
             : [];
         this.renderer.render({
           mode: 'play',

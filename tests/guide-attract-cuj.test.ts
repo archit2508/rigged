@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   HOME_ATTRACT_SKITS,
   HOWTO_SLIDES,
@@ -47,6 +49,10 @@ describe('How-to-Play & Build Trap Guide CUJs', () => {
       step1Text.includes('disable') || step1Text.includes('toggle'),
       'Step 1 must explain how to disable/toggle Ghost Mode',
     );
+    const allHowToText = HOWTO_SLIDES.map((s) => `${s.title} ${s.body} ${s.bullets.join(' ')}`).join(' ');
+    assert.ok(!/2\.3\s*tiles/i.test(allHowToText), 'How-to-Play should not expose internal physics jargon like 2.3 tiles');
+    const appSrc = readFileSync(resolve(process.cwd(), 'src/ui/app.ts'), 'utf8');
+    assert.ok(!/1-THUMB/i.test(appSrc), 'How-to-Play controls strip should not show removed 1-THUMB mode');
   });
 
   it('runs all 10 Builder Trap Guide micro-demos cleanly with visual Build -> Play steps and zero row-number jargon', () => {

@@ -3734,7 +3734,6 @@ export class RiggedApp {
           <span class="ctrl-item"><span class="kbd-chip">◀ ▶</span> Move</span>
           <span class="ctrl-item"><span class="kbd-chip accent">JUMP</span> Tap / Hold</span>
           <span class="ctrl-item"><span class="kbd-chip">⏸ → 👻</span> Toggle Ghosts</span>
-          <span class="ctrl-item"><span class="kbd-chip">1-THUMB</span> Hold Brake · Release Flip</span>
         `;
       } else {
         this.els.guideControlsStrip.innerHTML = `
@@ -3746,11 +3745,19 @@ export class RiggedApp {
       }
       this.els.guideControlsStrip.classList.remove('hidden');
     } else if (this.guideSlide === 1) {
-      this.els.guideControlsStrip.innerHTML = `
-        <span class="ctrl-item"><span class="kbd-chip">CLICK / DRAG</span> Paint</span>
-        <span class="ctrl-item"><span class="kbd-chip">RIGHT-CLICK</span> Erase</span>
-        <span class="ctrl-item"><span class="kbd-chip accent">LIE</span> Hidden in Play Mode</span>
-      `;
+      if (touchLayout) {
+        this.els.guideControlsStrip.innerHTML = `
+          <span class="ctrl-item"><span class="kbd-chip">TAP / DRAG</span> Paint</span>
+          <span class="ctrl-item"><span class="kbd-chip">ERASE</span> Clear</span>
+          <span class="ctrl-item"><span class="kbd-chip accent">LIE</span> Hidden in Play Mode</span>
+        `;
+      } else {
+        this.els.guideControlsStrip.innerHTML = `
+          <span class="ctrl-item"><span class="kbd-chip">CLICK / DRAG</span> Paint</span>
+          <span class="ctrl-item"><span class="kbd-chip">RIGHT-CLICK</span> Erase</span>
+          <span class="ctrl-item"><span class="kbd-chip accent">LIE</span> Hidden in Play Mode</span>
+        `;
+      }
       this.els.guideControlsStrip.classList.remove('hidden');
     } else {
       this.els.guideControlsStrip.innerHTML = `
