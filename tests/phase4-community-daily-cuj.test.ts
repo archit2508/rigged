@@ -170,6 +170,11 @@ describe('WS3 — Daily Rigged Room & In-App Community Feed CUJs', () => {
 
     assert.ok(appTs.includes('id="splash-daily-banner"'), 'Home Screen must include Daily Trap banner');
     assert.ok(appTs.includes('id="btn-splash-daily"'), 'Home Daily banner must have 1-tap PLAY DAILY CTA');
+    assert.ok(
+      !appTs.includes('TRAPPED • ${summary.authorHandle}') &&
+        !appTs.includes('🔥 DAILY TRAP • ${summary.authorHandle}'),
+      'Daily Trap banner and subtitle must not display seeded clear-rate/trapped stats or creator handles',
+    );
     assert.ok(appTs.includes('id="btn-splash-community"'), 'Home Screen must include COMMUNITY button');
     assert.ok(appTs.includes('id="community-modal"'), 'Community Feed modal must exist');
     assert.ok(appTs.includes('id="btn-community-tab-featured"') && appTs.includes('id="btn-community-tab-hardest"') && appTs.includes('id="btn-community-tab-newest"'));

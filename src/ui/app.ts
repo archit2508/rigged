@@ -1604,8 +1604,10 @@ export class RiggedApp {
     this.input.clearAll();
     this.renderer.clearShake();
     this.els.pauseRoomLabel.textContent = this.els.roomLabel.textContent || 'PAUSED';
+    const isDaily = Boolean(this.activeCommunityMeta?.dailyDate);
     const canReport =
       this.mode === 'play' &&
+      !isDaily &&
       Boolean(this.activeRoom.isCustom && this.activeRoom.code) &&
       !isOwnPublishedRoom(this.activeRoom.code);
     this.els.btnPauseReport.classList.toggle('hidden', !canReport);
@@ -3189,12 +3191,11 @@ export class RiggedApp {
     }
     const dateIso = summary.dailyDate ?? getLocalDateIso();
     const clearedToday = isDailyRoomCleared(dateIso);
-    const trapped = Math.max(0, summary.totalAttempts - summary.totalClears);
     this.els.splashDailyBanner.classList.toggle('is-cleared', clearedToday);
-    this.els.dailyBannerEyebrow.textContent = clearedToday
-      ? `✓ DAILY CLEARED • #${summary.code}`
-      : `🔥 DAILY TRAP • ${summary.name.toUpperCase()}`;
-    this.els.dailyBannerStats.textContent = `${summary.clearRate}% CLEARED • ${trapped} TRAPPED • ${summary.authorHandle}`;
+    this.els.dailyBannerEyebrow.textContent = clearedToday ? '✓ DAILY CLEARED' : '🔥 DAILY TRAP';
+    this.els.dailyBannerStats.textContent = clearedToday
+      ? `${summary.name} • Cleared today`
+      : `${summary.name} • New trap daily`;
     this.els.btnSplashDaily.textContent = clearedToday ? '↻ REPLAY' : '▶ PLAY DAILY';
     this.els.splashDailyBanner.classList.remove('hidden');
   }
@@ -3327,7 +3328,7 @@ export class RiggedApp {
       code: summary.code,
       name: summary.name,
       subtitle: isDaily
-        ? `🔥 DAILY TRAP • ${summary.authorHandle}`
+        ? `🔥 DAILY TRAP • ${summary.name}`
         : `${summary.authorHandle} • #${summary.code}`,
       isCustom: true,
       verified: true,
