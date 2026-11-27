@@ -173,22 +173,7 @@ const BASE_TIMESTAMP = Date.UTC(2026, 10, 22, 12, 0, 0);
 
 function buildShowcaseSummaries(): CommunityRoomSummary[] {
   return SHOWCASE_SEEDS.map((seed, idx) => {
-    // Ensure clean border walls on row 0..8
-    const fixedRows =
-      idx === 0
-        ? [
-            '##############',
-            '#......######.',
-            '#......#AA###.',
-            '#............#',
-            '#............#',
-            '#..........E.#',
-            '#S..G...R.####',
-            '####G#########',
-            '####^#########',
-          ].map((r) => (r.endsWith('#') ? r : r.slice(0, 13) + '#'))
-        : seed.rows;
-    const tiles = parseAsciiRoom(fixedRows);
+    const tiles = parseAsciiRoom(seed.rows);
     const code = computeRoomCode(tiles);
     const payload = encodeRoomPayload(tiles, seed.name);
     const clearRate =
