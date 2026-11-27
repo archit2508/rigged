@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg-page: #1b1613;
   --bg-surface: #251e1a;
   --bg-elevated: #312722;
@@ -25,6 +26,26 @@
 *::after {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(248, 242, 232, 0.18) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(248, 242, 232, 0.2);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(248, 242, 232, 0.34);
 }
 
 html,
@@ -1060,6 +1081,7 @@ textarea {
 
 /* Hide desktop-only Play Mode toggles on coarse-pointer touch screens */
 @media (pointer: coarse) {
+
   #btn-pad-toggle,
   .desktop-keys-hint {
     display: none !important;
@@ -1103,6 +1125,7 @@ textarea {
    - Side-docked horizontal Builder (flex-direction: row, 100dvh)
    ============================================================================ */
 @media (orientation: landscape) and (max-height: 540px) {
+
   #btn-pad-toggle,
   .desktop-keys-hint,
   .room-caption-row {
@@ -1615,7 +1638,7 @@ textarea {
 
 #guide-canvas {
   display: block;
-  width: min(100%, 490px, calc(38dvh * 14 / 9));
+  width: min(100%, 430px, calc(32dvh * 14 / 9));
   height: auto;
   aspect-ratio: 14 / 9;
   border-radius: 8px;
@@ -1636,7 +1659,7 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .guide-panel-scroll {
@@ -1646,8 +1669,13 @@ textarea {
   touch-action: pan-y;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-right: 2px;
+  gap: 7px;
+  padding-right: 0;
+  scrollbar-width: none;
+}
+
+.guide-panel-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .guide-slide-title {
