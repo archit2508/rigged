@@ -32,6 +32,8 @@ import {
   type RunningDoorState,
   type ShrinkRingState,
   type SideSpikeState,
+  type TetherAnchorState,
+  type TetherScissorsState,
   type TrollSpringState,
 } from './simulation.ts';
 
@@ -527,6 +529,40 @@ export class GameRenderer {
             this.addPop(ev.fromX, ev.fromY - 26, 'SIKE!!', '#0284c7');
           }
           break;
+        case 'tether_attach':
+          this.spawnBurst(ev.x, ev.y, 8, '#facc15', 130, 18, 180);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 24, 'TETHERED!', '#ca8a04');
+          }
+          break;
+        case 'tether_snap':
+          this.addShake(0.6);
+          this.spawnBurst(ev.x, ev.y, 14, '#f97316', 210, 22, 220);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 28, 'YOINK!!', '#dc2626');
+          }
+          break;
+        case 'tether_runaway':
+          this.addShake(0.35);
+          this.spawnBurst(ev.fromX, ev.fromY, 10, '#facc15', 160, 20, 180);
+          if (!silentPops) {
+            this.addPop(ev.fromX, ev.fromY - 26, 'COME BACK!!', '#d97706');
+          }
+          break;
+        case 'tether_snip':
+          this.spawnBurst(ev.x, ev.y, 14, '#38bdf8', 190, 22, 180);
+          this.spawnBurst((ev.x + ev.anchorX) * 0.5, (ev.y + ev.anchorY) * 0.5, 8, '#facc15', 120, 24, 340);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 24, 'SNIP! ✓', '#0284c7');
+          }
+          break;
+        case 'tether_dull':
+          this.addShake(0.45);
+          this.spawnBurst(ev.x, ev.y, 12, '#ef4444', 170, 20, 220);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 24, 'DULL!!', '#dc2626');
+          }
+          break;
       }
     }
   }
@@ -972,6 +1008,20 @@ export class GameRenderer {
       if (!ct.visible) continue;
       this.drawCloakTile(ctx, ct, opts.frameTime, renderAlpha);
     }
+    for (const sc of activeSim.tetherScissors) {
+      this.drawTetherScissors(ctx, sc, opts.frameTime);
+    }
+    const livePlayerCx =
+      activeSim.player.prevX +
+      (activeSim.player.x - activeSim.player.prevX) * renderAlpha +
+      activeSim.player.w * 0.5;
+    for (const ta of activeSim.tetherAnchors) {
+      this.drawTetherAnchor(ctx, ta, opts.frameTime, renderAlpha, livePlayerCx);
+    }
+    for (const ta of activeSim.tetherAnchors) {
+      if (!ta.attached || ta.severed) continue;
+      this.drawBungeeCord(ctx, ta, activeSim.player, opts.frameTime, renderAlpha);
+    }
     for (const rd of runningDoors) {
       this.drawRunningDoor(ctx, rd, opts.frameTime, renderAlpha);
     }
@@ -998,6 +1048,27 @@ export class GameRenderer {
     // 11. Live Player (frozen in O_O panic during 45ms hit-stop!)
     if (opts.mode === 'play' && (activeSim.player.alive || opts.hitStopActive)) {
       const playerAlpha = opts.hitStopActive ? 1 : renderAlpha;
+      const attachedTether = activeSim.tetherAnchors.find((a) => a.attached && !a.severed);
+      let tetherLook: { dx: number; dy: number } | null = null;
+      if (attachedTether) {
+        const ax =
+          attachedTether.prevX + (attachedTether.x - attachedTether.prevX) * playerAlpha;
+        const ay =
+          attachedTether.prevY + (attachedTether.y - attachedTether.prevY) * playerAlpha;
+        const px =
+          activeSim.player.prevX +
+          (activeSim.player.x - activeSim.player.prevX) * playerAlpha +
+          activeSim.player.w * 0.5;
+        const py =
+          activeSim.player.prevY +
+          (activeSim.player.y - activeSim.player.prevY) * playerAlpha +
+          activeSim.player.h * 0.5;
+        const dist = Math.hypot(ax - px, ay - py) || 1;
+        tetherLook = {
+          dx: (ax - px) / dist,
+          dy: ((ay - py) / dist) * activeSim.player.gravityDir,
+        };
+      }
       this.drawPlayer(
         ctx,
         activeSim.player,
@@ -1006,6 +1077,7 @@ export class GameRenderer {
         opts.frameTime,
         playerAlpha,
         hasActiveRing,
+        tetherLook,
       );
 
       // Bright 2-frame impact ring on death hit-stop (zero full-canvas wash!)
@@ -2095,6 +2167,416 @@ export class GameRenderer {
     }
   }
 
+  private drawTetherAnchor(
+    ctx: CanvasRenderingContext2D,
+    ta: TetherAnchorState,
+    time: number,
+    renderAlpha = 1,
+    playerCenterX?: number,
+  ): void {
+    // Surprise pop-up: 100% hidden until triggered when disguised!
+    if (ta.disguised && !ta.attached && !ta.severed && ta.runawayState === 'anchored') {
+      return;
+    }
+
+    const rx = ta.prevX + (ta.x - ta.prevX) * renderAlpha;
+    const ry = ta.prevY + (ta.y - ta.prevY) * renderAlpha;
+    const originX = ta.originCol * TILE_SIZE + TILE_SIZE * 0.5;
+    const floorY = (ta.originRow + 1) * TILE_SIZE;
+    const isRunning = ta.runawayState === 'running' && !ta.severed;
+    const poppedOut = ta.runawayState !== 'anchored';
+    const popScale = ta.popTicks > 0 ? 1 + Math.sin((ta.popTicks / 10) * Math.PI) * 0.35 : 1;
+    const lookDir =
+      playerCenterX !== undefined ? (playerCenterX >= rx ? 1 : -1) : ta.facing;
+
+    ctx.save();
+
+    // Recessed dark floor socket left behind once a runaway anchor pops out!
+    if (poppedOut) {
+      ctx.fillStyle = '#181412';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(originX - 14, floorY - 6, 28, 6, [3, 3, 0, 0]);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    const hopOffset = isRunning ? Math.abs(Math.sin(ta.runawayTicks * 0.65)) * 7 : 0;
+    const droopOffset = ta.severed ? 3 : 0;
+    const ay = ry - hopOffset + droopOffset;
+
+    if (poppedOut) {
+      // Cartoon yellow Bolt/Pin character with stick legs, spiral screw tip & expressive face
+      const boltY = ay - 12;
+      if (isRunning) {
+        const stride = Math.sin(ta.runawayTicks * 1.25) * 9;
+        ctx.strokeStyle = this.palette.isDark ? '#f8fafc' : this.palette.ink;
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(rx - 4, boltY + 12);
+        ctx.lineTo(rx - 5 + stride, boltY + 23);
+        ctx.moveTo(rx + 4, boltY + 12);
+        ctx.lineTo(rx + 5 - stride, boltY + 23);
+        ctx.moveTo(rx - 8, boltY + 4);
+        ctx.lineTo(rx - 14 - stride * 0.4, boltY + 1);
+        ctx.stroke();
+      } else if (ta.severed) {
+        // Slumped defeated stick legs & drooping arms
+        ctx.strokeStyle = this.palette.isDark ? '#cbd5e1' : this.palette.ink;
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(rx - 4, boltY + 12);
+        ctx.lineTo(rx - 7, boltY + 20);
+        ctx.moveTo(rx + 4, boltY + 12);
+        ctx.lineTo(rx + 7, boltY + 20);
+        ctx.moveTo(rx - 9, boltY + 3);
+        ctx.lineTo(rx - 13, boltY + 10);
+        ctx.moveTo(rx + 9, boltY + 3);
+        ctx.lineTo(rx + 13, boltY + 10);
+        ctx.stroke();
+      }
+      // Screw shaft bottom
+      ctx.fillStyle = '#cbd5e1';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(rx - 4, boltY + 10);
+      ctx.lineTo(rx + 4, boltY + 10);
+      ctx.lineTo(rx, boltY + 18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Yellow bolt body + flat cap (slightly desaturated when sad/ditched)
+      ctx.fillStyle = ta.severed ? '#eab308' : '#facc15';
+      ctx.beginPath();
+      ctx.roundRect(rx - 9, boltY - 8, 18, 19, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.roundRect(rx - 12, boltY - 12, 24, 5, 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (ta.severed) {
+        // Sad defeated face watching the player escape + falling teardrop + limp cut rope stub!
+        const look = lookDir * 1.4;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(rx - 3.6, boltY - 0.5, 2.9, 0, Math.PI * 2);
+        ctx.arc(rx + 3.6, boltY - 0.5, 2.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = this.palette.ink;
+        ctx.beginPath();
+        ctx.arc(rx - 3.6 + look, boltY, 1.3, 0, Math.PI * 2);
+        ctx.arc(rx + 3.6 + look, boltY, 1.3, 0, Math.PI * 2);
+        ctx.fill();
+        // Glossy watery eye shine
+        ctx.fillStyle = '#bae6fd';
+        ctx.beginPath();
+        ctx.arc(rx - 4.4, boltY - 1.4, 0.85, 0, Math.PI * 2);
+        ctx.arc(rx + 2.8, boltY - 1.4, 0.85, 0, Math.PI * 2);
+        ctx.fill();
+        // Droopy sad eyebrows (angled up toward center)
+        ctx.strokeStyle = this.palette.ink;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(rx - 7, boltY - 2.8);
+        ctx.lineTo(rx - 1.8, boltY - 5);
+        ctx.moveTo(rx + 7, boltY - 2.8);
+        ctx.lineTo(rx + 1.8, boltY - 5);
+        ctx.stroke();
+        // Sad frown
+        ctx.beginPath();
+        ctx.arc(rx, boltY + 7.5, 3.2, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+        // Animated falling teardrop
+        const tearY = boltY + 2 + ((time * 0.015) % 8);
+        ctx.fillStyle = '#38bdf8';
+        ctx.beginPath();
+        ctx.arc(rx + 4.4, tearY, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        // Limp cut rope stub dangling on floor
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(rx + 8, boltY + 4);
+        ctx.quadraticCurveTo(rx + 16, boltY + 8, rx + 14, boltY + 18);
+        ctx.stroke();
+        if (ta.severedTicks < 150) {
+          this.drawSadAwBubble(ctx, rx, boltY - 18);
+        }
+      } else {
+        // Smug angry eyes + evil grin
+        const look = ta.facing * 1.4;
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(rx - 3.6, boltY - 1, 2.7, 0, Math.PI * 2);
+        ctx.arc(rx + 3.6, boltY - 1, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = this.palette.ink;
+        ctx.beginPath();
+        ctx.arc(rx - 3.6 + look, boltY - 1, 1.2, 0, Math.PI * 2);
+        ctx.arc(rx + 3.6 + look, boltY - 1, 1.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(rx - 7, boltY - 4.5);
+        ctx.lineTo(rx - 1.5, boltY - 2.8);
+        ctx.moveTo(rx + 7, boltY - 4.5);
+        ctx.lineTo(rx + 1.5, boltY - 2.8);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(rx, boltY + 4.5, 3.6, 0.1 * Math.PI, 0.9 * Math.PI);
+        ctx.stroke();
+      }
+      ctx.restore();
+      return;
+    }
+
+    ctx.translate(rx, ay);
+    ctx.scale(popScale, popScale);
+    ctx.translate(-rx, -ay);
+
+    // Bolted yellow-and-steel Anchor Plate (pops up out of floor when triggered!)
+    ctx.fillStyle = ta.severed ? '#eab308' : '#facc15';
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(rx - 14, ay - 6, 28, 12, [6, 6, 2, 2]);
+    ctx.fill();
+    ctx.stroke();
+
+    // Corner steel bolts
+    ctx.fillStyle = '#475569';
+    ctx.beginPath();
+    ctx.arc(rx - 10, ay + 1, 1.8, 0, Math.PI * 2);
+    ctx.arc(rx + 10, ay + 1, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Metallic eyelet ring on top
+    ctx.strokeStyle = ta.attached ? '#f97316' : '#cbd5e1';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(rx, ay - 8, 5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(rx, ay - 8, 6.2, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (ta.severed) {
+      // Sad little face on the ditched anchor + limp dangling cut cord + falling teardrop!
+      const look = lookDir * 1.1;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(rx - 3.6, ay - 1, 2.4, 0, Math.PI * 2);
+      ctx.arc(rx + 3.6, ay - 1, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(rx - 3.6 + look, ay - 0.6, 1.05, 0, Math.PI * 2);
+      ctx.arc(rx + 3.6 + look, ay - 0.6, 1.05, 0, Math.PI * 2);
+      ctx.fill();
+      // Sad droopy brows + tiny frown
+      ctx.beginPath();
+      ctx.moveTo(rx - 6.2, ay - 3);
+      ctx.lineTo(rx - 1.8, ay - 4.8);
+      ctx.moveTo(rx + 6.2, ay - 3);
+      ctx.lineTo(rx + 1.8, ay - 4.8);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(rx, ay + 4.4, 2.4, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+      // Animated teardrop
+      const tearY = ay + 1 + ((time * 0.015) % 6);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(rx + 4.6, tearY, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+      // Limp cut rope stub drooping off eyelet
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(rx + 4, ay - 8);
+      ctx.quadraticCurveTo(rx + 15, ay - 4, rx + 16, ay + 5);
+      ctx.stroke();
+      if (ta.severedTicks < 150) {
+        this.drawSadAwBubble(ctx, rx, ay - 18);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawSadAwBubble(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+    ctx.save();
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x - 18, y - 10, 36, 16, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#475569';
+    ctx.fillText('aw...', x, y - 1.5);
+    ctx.restore();
+  }
+
+  private drawBungeeCord(
+    ctx: CanvasRenderingContext2D,
+    ta: TetherAnchorState,
+    p: PlayerState,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const ax = ta.prevX + (ta.x - ta.prevX) * renderAlpha;
+    const ay = ta.prevY + (ta.y - ta.prevY) * renderAlpha - 8;
+    const px = p.prevX + (p.x - p.prevX) * renderAlpha + p.w * 0.5;
+    const py = p.prevY + (p.y - p.prevY) * renderAlpha + p.h * 0.55;
+    const dx = px - ax;
+    const dy = py - ay;
+    const dist = Math.hypot(dx, dy);
+    const t = dist / Math.max(48, ta.maxLenPx);
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    const drawCordPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      if (ta.recoilTicks > 0) {
+        // Dynamic recoiling curly loops snapping back toward anchor!
+        const steps = 14;
+        const amp = (ta.recoilTicks / 26) * 14;
+        const nx = dist > 1 ? -dy / dist : 0;
+        const ny = dist > 1 ? dx / dist : 1;
+        for (let i = 1; i <= steps; i++) {
+          const u = i / steps;
+          const wave = Math.sin(u * Math.PI * 5 + time * 0.06) * amp * Math.sin(u * Math.PI);
+          ctx.lineTo(ax + dx * u + nx * wave, ay + dy * u + ny * wave);
+        }
+      } else if (t < 0.35) {
+        // Slight tension curve only when right next to the anchor
+        const sag = (0.35 - t) * 18;
+        const mx = (ax + px) * 0.5;
+        const my = (ay + py) * 0.5 + sag;
+        ctx.quadraticCurveTo(mx, my, px, py);
+      } else {
+        // Always taut & actively pulling with tension vibration!
+        const steps = 16;
+        const intensity = Math.min(1, (t - 0.35) / 0.65);
+        const vibAmp = 1.2 + intensity * 5.2;
+        const nx = dist > 1 ? -dy / dist : 0;
+        const ny = dist > 1 ? dx / dist : 1;
+        for (let i = 1; i <= steps; i++) {
+          const u = i / steps;
+          const vib = Math.sin(u * Math.PI * 8 + time * 0.09) * vibAmp * Math.sin(u * Math.PI);
+          ctx.lineTo(ax + dx * u + nx * vib, ay + dy * u + ny * vib);
+        }
+      }
+    };
+
+    const cordColor =
+      t < 0.6 ? '#facc15' : t < 0.82 ? '#f97316' : '#ef4444';
+
+    // Crisp #1e1916 outline + bright inner bungee core
+    drawCordPath();
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 6.2;
+    ctx.stroke();
+
+    drawCordPath();
+    ctx.strokeStyle = cordColor;
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    // Tension sparks at both ends & "MAX STRETCH!!" warning at t >= 0.90
+    if (ta.recoilTicks === 0 && t >= 0.75) {
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.6;
+      for (const [ex, ey] of [
+        [ax, ay],
+        [px, py],
+      ]) {
+        for (let k = 0; k < 3; k++) {
+          const ang = time * 0.03 + k * 2.1;
+          ctx.beginPath();
+          ctx.moveTo(ex + Math.cos(ang) * 5, ey + Math.sin(ang) * 5);
+          ctx.lineTo(ex + Math.cos(ang) * 11, ey + Math.sin(ang) * 11);
+          ctx.stroke();
+        }
+      }
+      if (t >= 0.9) {
+        const mx = (ax + px) * 0.5;
+        const my = Math.min(ay, py) - 18;
+        ctx.font = '800 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = 'rgba(20, 14, 12, 0.88)';
+        const label = 'MAX STRETCH!!';
+        const lw = ctx.measureText(label).width + 12;
+        ctx.beginPath();
+        ctx.roundRect(mx - lw * 0.5, my - 9, lw, 18, 6);
+        ctx.fill();
+        ctx.fillStyle = '#fca5a5';
+        ctx.fillText(label, mx, my + 0.5);
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawTetherScissors(
+    ctx: CanvasRenderingContext2D,
+    sc: TetherScissorsState,
+    time: number,
+  ): void {
+    if (!sc.visible && sc.dullFlashTicks <= 0) return;
+    const cx = sc.col * TILE_SIZE + TILE_SIZE * 0.5;
+    const bob = Math.sin(time * 0.008 + sc.col) * 3.5;
+    const cy = sc.row * TILE_SIZE + TILE_SIZE * 0.5 + bob;
+    const isFlashingRed = sc.dullFlashTicks > 0;
+
+    ctx.save();
+    ctx.font = '800 10.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = isFlashingRed ? '✂ DULL!' : '✂ CUT';
+    const pw = ctx.measureText(label).width + 14;
+    const ph = 22;
+
+    // Soft glowing aura
+    ctx.fillStyle = isFlashingRed ? 'rgba(239, 68, 68, 0.28)' : 'rgba(56, 189, 248, 0.26)';
+    ctx.beginPath();
+    ctx.roundRect(cx - pw * 0.5 - 3, cy - ph * 0.5 - 3, pw + 6, ph + 6, 12);
+    ctx.fill();
+
+    ctx.fillStyle = isFlashingRed ? 'rgba(127, 29, 29, 0.94)' : 'rgba(12, 74, 110, 0.94)';
+    ctx.strokeStyle = isFlashingRed ? '#ef4444' : '#38bdf8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(cx - pw * 0.5, cy - ph * 0.5, pw, ph, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isFlashingRed ? '#fecaca' : '#e0f2fe';
+    ctx.fillText(label, cx, cy + 0.5);
+    ctx.restore();
+  }
+
   private drawCloakTile(
     ctx: CanvasRenderingContext2D,
     ct: CloakTileState,
@@ -2294,6 +2776,7 @@ export class GameRenderer {
     time: number,
     renderAlpha = 1,
     hasActiveRing = false,
+    tetherLook: { dx: number; dy: number } | null = null,
   ): void {
     ctx.save();
     ctx.globalAlpha = p.isCloaked ? alpha * 0.42 : alpha;
@@ -2309,6 +2792,7 @@ export class GameRenderer {
     }
 
     const ringTerrified = hasActiveRing && p.alive && !p.won && p.smugTicks === 0;
+    const tetherTerrified = tetherLook !== null && p.alive && !p.won;
 
     const bob = p.onGround && Math.abs(p.vx) > 25 ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5 : 0;
     const tilt = Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
@@ -2371,6 +2855,58 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, top + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
+    } else if (tetherTerrified && tetherLook) {
+      // Scared face staring directly back at the bungee rope/anchor pulling the character!
+      const pupilDx = tetherLook.dx * 2.5;
+      const pupilDy = tetherLook.dy * 1.9;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(-4.9, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.arc(4.9, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Terrified pupils locked onto the rope/anchor direction
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.9 + pupilDx, eyeY + pupilDy, 1.45, 0, Math.PI * 2);
+      ctx.arc(4.9 + pupilDx, eyeY + pupilDy, 1.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Worried angled eyebrows
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8.4, eyeY - 5.2);
+      ctx.lineTo(-2.3, eyeY - 6.8);
+      ctx.moveTo(8.4, eyeY - 5.2);
+      ctx.lineTo(2.3, eyeY - 6.8);
+      ctx.stroke();
+
+      // Scared grimacing / gasping mouth
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(pupilDx * 0.25, top + 20.6, 3.6, 3.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(pupilDx * 0.25 - 2.2, top + 18.2, 4.4, 1.6);
+
+      // Flying cyan sweat drops on the side opposite the rope
+      const sweatSide = tetherLook.dx <= 0 ? 1 : -1;
+      const dropY1 = top + 2 + ((time * 0.018) % 5);
+      const dropY2 = top + 9 + (((time + 140) * 0.018) % 5);
+      ctx.fillStyle = '#38bdf8';
+      for (const dy of [dropY1, dropY2]) {
+        const sx = sweatSide * (w * 0.5 + 4);
+        ctx.beginPath();
+        ctx.moveTo(sx, dy - 3.4);
+        ctx.quadraticCurveTo(sx + sweatSide * 2.4, dy + 0.8, sx, dy + 2.4);
+        ctx.quadraticCurveTo(sx - sweatSide * 2.4, dy + 0.8, sx, dy - 3.4);
+        ctx.fill();
+      }
     } else if (ringTerrified) {
       // Crisp fearful face: wide eyes darting left & right + worried eyebrows + fearful mouth + sweat drop
       const dartDir = Math.sin(time * 0.011) >= 0 ? 1 : -1;

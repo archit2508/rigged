@@ -31,8 +31,20 @@ import {
   type ShrinkRingState,
 } from './traps/shrinkRingTrap.ts';
 
+import {
+  applyTetherElasticPhysics,
+  attachTetherById,
+  createTetherAnchorStates,
+  createTetherScissorsStates,
+  snapshotTetherAnchors,
+  stepTetherEntities,
+  type TetherAnchorState,
+  type TetherScissorsState,
+} from './traps/bungeeTetherTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
+export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -434,6 +446,8 @@ export class Simulation {
   movingChunks: MovingChunkState[] = [];
   cloakTiles: CloakTileState[] = [];
   shrinkRings: ShrinkRingState[] = [];
+  tetherAnchors: TetherAnchorState[] = [];
+  tetherScissors: TetherScissorsState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -546,6 +560,8 @@ export class Simulation {
     this.movingChunks = [];
     this.cloakTiles = createOrderedCloakStates(this.room.cloaks);
     this.shrinkRings = [];
+    this.tetherAnchors = createTetherAnchorStates(this.room.tethers);
+    this.tetherScissors = createTetherScissorsStates(this.room.scissors);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -706,6 +722,7 @@ export class Simulation {
     }
     snapshotCloakTiles(this.cloakTiles);
     snapshotShrinkRings(this.shrinkRings);
+    snapshotTetherAnchors(this.tetherAnchors);
 
     this.tick++;
     if (!this.hasMoved && inputMask !== 0) {
@@ -786,6 +803,9 @@ export class Simulation {
       }
     }
 
+    // 3b. Bungee Tether 2-Phase Deterministic Elastic Physics (continuous reel-back + YOINK!! snap)
+    applyTetherElasticPhysics(this.tetherAnchors, p, this.tick, events, moveDir);
+
     // 4. Execute buffered jump if grounded or within coyote window
     let jumpedThisTick = false;
     if (p.jumpBufferTimer > 0 && p.coyoteTimer > 0 && p.controlLockTicks === 0) {
@@ -846,6 +866,13 @@ export class Simulation {
     this.updateDirectorEvents(jumpedThisTick, events);
     this.updateCloakTiles(events);
     this.updateShrinkRings(events);
+    stepTetherEntities({
+      anchors: this.tetherAnchors,
+      scissors: this.tetherScissors,
+      p,
+      tick: this.tick,
+      events,
+    });
 
     // Trigger split-second O_O panic expression whenever ANY nearby trap activates!
     this.triggerPanicFromEvents(events);
@@ -899,9 +926,13 @@ export class Simulation {
         ex = ev.cx;
         ey = ev.cy;
         isTrap = true;
-      } else if (ev.type === 'cloak_runaway') {
+      } else if (ev.type === 'cloak_runaway' || ev.type === 'tether_runaway') {
         ex = ev.fromX;
         ey = ev.fromY;
+        isTrap = true;
+      } else if (ev.type === 'tether_snap' || ev.type === 'tether_dull') {
+        ex = ev.x;
+        ey = ev.y;
         isTrap = true;
       } else if (ev.type === 'door_scurry') {
         ex = ev.fromX;
@@ -2064,6 +2095,8 @@ export class Simulation {
         startRadius: ring.startRadius,
         label: act.label,
       });
+    } else if (act.type === 'attach_tether') {
+      attachTetherById(this.tetherAnchors, act.anchorId, events);
     }
   }
 

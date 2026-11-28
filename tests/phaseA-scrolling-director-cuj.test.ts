@@ -12,7 +12,12 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, SHRINK_RING_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, TETHER_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
+import {
+  buildTetherVariant,
+  getScissorsSettledTensionRatio,
+} from '../src/engine/traps/bungeeTetherTrap.ts';
 import { decodeRoomPayload, encodeRoomPayload } from '../src/levels/codec.ts';
 
 function makeWideRoom(id: string, rows: readonly string[], events?: RoomData['events']): RoomData {
@@ -649,8 +654,58 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
   });
 
   it('Shrinking Spike Ring kills uncloaked players, phases harmlessly through cloaked players, and supports Runaway Cloak betrayal', () => {
+    const ringConfig = buildShrinkRingBeats([
+      {
+        id: 'ring-1',
+        triggerMinCol: 2,
+        triggerMaxCol: 3,
+        ringCenterCol: 11,
+        ringCenterRow: 6,
+        startRadiusPx: 504,
+        durationTicks: 180,
+        spikeDepthPx: 18,
+        killDelayTicks: 15,
+        cloakCol: 11,
+        cloakRow: 6,
+        hiddenTrap: { type: 'drop_floor', delayAfterRingTicks: 18, label: 'MOVE!' },
+      },
+      {
+        id: 'ring-2',
+        triggerMinCol: 14,
+        triggerMaxCol: 15,
+        ringCenterCol: 16,
+        ringCenterRow: 4,
+        startRadiusPx: 380,
+        durationTicks: 195,
+        spikeDepthPx: 18,
+        killDelayTicks: 12,
+        cloakCol: 20,
+        cloakRow: 6,
+        hiddenBehavior: { type: 'runaway', triggerDistPx: 86, dir: -1, targetCol: 16, targetRow: 4 },
+      },
+    ]);
+    const ringTestRoom: RoomData = {
+      id: 'test-shrink-ring-inline',
+      name: 'Test Ring',
+      cols: 24,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '########################',
+        '#......................#',
+        '#......................#',
+        '#......................#',
+        '#......................#',
+        '#..............###.....#',
+        '#S...........C........E#',
+        '#####GG#################',
+        '#####^^####^############',
+      ]),
+      events: ringConfig.events,
+      cloaks: ringConfig.cloaks,
+    };
+
     // 1. Uncloaked player standing still gets sliced by Shrink Ring
-    const simKill = new Simulation(SHRINK_RING_SHOWCASE_ROOM);
+    const simKill = new Simulation(ringTestRoom);
     for (let t = 0; t < 240 && simKill.status === 'playing'; t++) {
       // Nudge into col 2 to trigger Ring #1, then stand still outside the Cloak
       simKill.step(t < 24 ? INPUT_RIGHT : 0);
@@ -659,7 +714,7 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     assert.equal(simKill.player.deathCause, 'shrink_ring');
 
     // 2. Runaway Cloak bolts away with cloak_runaway when approached within 1.8 tiles (86px)
-    const simRunaway = new Simulation(SHRINK_RING_SHOWCASE_ROOM, {
+    const simRunaway = new Simulation(ringTestRoom, {
       checkpointSpawn: { col: 13, row: 6 },
     });
     let sawRunaway = false;
@@ -670,8 +725,8 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     }
     assert.ok(sawRunaway, 'Approaching Runaway Cloak within 1.8 tiles must trigger cloak_runaway betrayal');
 
-    // 3. Full 60Hz deterministic clear of 24x9 SHRINK_RING_SHOWCASE_ROOM (Beat 1 Cloak -> Checkpoint -> Beat 2 Real Cloak -> Exit)
-    const simWin = new Simulation(SHRINK_RING_SHOWCASE_ROOM);
+    // 3. Full 60Hz deterministic clear of inline 24x9 ring room (Beat 1 Cloak -> Checkpoint -> Beat 2 Runaway Cloak -> Exit)
+    const simWin = new Simulation(ringTestRoom);
     let phaseCount = 0;
     let reachedCheckpoint = false;
     for (let t = 0; t < 620 && simWin.status === 'playing'; t++) {
@@ -719,4 +774,207 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     assert.ok(phaseCount >= 2, `Player should phase harmlessly through both rings (saw ${phaseCount})`);
     assert.equal(simWin.status, 'won', `Showcase stage must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`);
   });
+
+  it('Bungee Tether snaps player at max stretch (YOINK!!), supports Dull Scissors betrayal, Runaway Anchor, and full 26x9 Showcase clear', () => {
+    // 0. Reachability Invariant: every non-dull ✂ CUT must remain reachable even AFTER a Runaway Anchor settles!
+    for (const sc of TETHER_SHOWCASE_ROOM.scissors ?? []) {
+      if (sc.isDull) continue;
+      const anchor = (TETHER_SHOWCASE_ROOM.tethers ?? []).find((t) => t.id === sc.anchorId);
+      assert.ok(anchor, `Scissors ${sc.id} must reference a valid tether anchor`);
+      const ratio = getScissorsSettledTensionRatio(anchor, sc);
+      assert.ok(
+        ratio <= 1.0,
+        `Scissors ${sc.id} must stay inside settled maxLenPx (got ${(ratio * 100).toFixed(1)}%)`,
+      );
+    }
+
+    // 0b. All 3 reusable variants (false_safety, dull_fakeout with revealAfterScissorsId, mid_air_yoink) build cleanly
+    const vFalse = buildTetherVariant('false_safety', {
+      id: 'fs',
+      anchorCol: 4,
+      anchorRow: 6,
+      attachTriggerCol: 9.5,
+      cutCol: 11,
+      cutRow: 4,
+    });
+    assert.equal(vFalse.tether.mode, 'static');
+    assert.equal(vFalse.scissors.length, 1);
+
+    const vDull = buildTetherVariant('dull_fakeout', {
+      id: 'df',
+      anchorCol: 3,
+      anchorRow: 6,
+      attachTriggerCol: 5.8,
+      dullCutCol: 7,
+      dullCutRow: 6,
+      cutCol: 9,
+      cutRow: 4,
+    });
+    assert.equal(vDull.scissors.length, 2);
+    assert.equal(vDull.scissors[0].isDull, true);
+    assert.equal(vDull.scissors[1].revealAfterScissorsId, vDull.scissors[0].id);
+
+    // 1. Scissors stay hidden before tether attaches; mid-jump grab + stretching past maxLenPx triggers YOINK!!
+    const simYoink = new Simulation(TETHER_SHOWCASE_ROOM);
+    assert.ok(
+      simYoink.tetherScissors.every((sc) => !sc.visible),
+      'Scissors must NOT load prematurely before a tether attaches',
+    );
+    let sawAttach = false;
+    let sawSnap = false;
+    let scissorsVisibleAfterAttach = false;
+    for (let t = 0; t < 180 && simYoink.status === 'playing'; t++) {
+      const px = simYoink.player.x / TILE_SIZE;
+      // Edge jump over pit 1 -> surprise-tethered mid-air -> keep running right without jumping to far ✂ CUT -> YOINK!!
+      const mask = INPUT_RIGHT | (px >= 5.9 && px <= 8.2 ? INPUT_JUMP : 0);
+      for (const ev of simYoink.step(mask)) {
+        if (ev.type === 'tether_attach') sawAttach = true;
+        if (ev.type === 'tether_snap') sawSnap = true;
+      }
+      if (sawAttach && simYoink.tetherScissors[0].visible) {
+        scissorsVisibleAfterAttach = true;
+      }
+    }
+    assert.ok(sawAttach, 'Crossing attachTriggerCol must surprise-attach tether');
+    assert.ok(scissorsVisibleAfterAttach, 'Scissors must appear only after tether attaches');
+    assert.ok(sawSnap, 'Stretching past maxLenPx must trigger YOINK!! tether_snap');
+
+    // 1b. Continuous active pull-back: even without hitting maxLenPx, a tethered player with no input is pulled back
+    const pullRoom: RoomData = {
+      id: 'test-continuous-pull',
+      name: 'Pull Test',
+      cols: 14,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S..........E#',
+        '##############',
+        '##############',
+      ]),
+      tethers: [{ id: 'p1', col: 2, row: 6, attachTriggerCol: 5.0, maxLenPx: 264, pullAccel: 420 }],
+    };
+    const simPull = new Simulation(pullRoom);
+    let attachedX = 0;
+    for (let t = 0; t < 90; t++) {
+      const attached = simPull.tetherAnchors[0].attached;
+      simPull.step(attached ? 0 : INPUT_RIGHT);
+      if (!attached && simPull.tetherAnchors[0].attached) {
+        attachedX = simPull.player.x;
+      }
+    }
+    assert.ok(attachedX > 0, 'Tether must surprise-attach at attachTriggerCol');
+    assert.ok(
+      simPull.player.x < attachedX - 24,
+      `Tether must continuously pull player backward (attachedX=${attachedX.toFixed(1)}, now=${simPull.player.x.toFixed(1)})`,
+    );
+
+    // 2. Dull Scissors (isDull: true) does NOT sever tether, shrinks maxLenPx, and emits tether_dull
+    const dullRoom: RoomData = {
+      id: 'test-dull-scissors',
+      name: 'Dull Test',
+      cols: 14,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S..........E#',
+        '##############',
+        '##############',
+      ]),
+      tethers: [{ id: 'a1', col: 3, row: 6, maxLenPx: 264 }],
+      scissors: [{ id: 'dull1', col: 7, row: 6, isDull: true, shortenPx: 96 }],
+    };
+    const simDull = new Simulation(dullRoom);
+    let sawDull = false;
+    let sawDullSnap = false;
+    for (let t = 0; t < 120 && simDull.status === 'playing'; t++) {
+      for (const ev of simDull.step(INPUT_RIGHT)) {
+        if (ev.type === 'tether_dull') sawDull = true;
+        if (ev.type === 'tether_snap') sawDullSnap = true;
+      }
+    }
+    assert.ok(sawDull, 'Overlapping dull scissors must emit tether_dull');
+    assert.ok(sawDullSnap, 'Shrinking maxLenPx below current distance must immediately trigger YOINK!!');
+    assert.equal(simDull.tetherAnchors[0].severed, false, 'Dull scissors must NOT sever the tether');
+    assert.equal(simDull.tetherAnchors[0].maxLenPx, 168);
+
+    // 3. Beat 2 Runaway Anchor pops out and emits tether_runaway when player reaches col 20 without cutting
+    const simRunaway = new Simulation(TETHER_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 11, row: 6 },
+    });
+    let sawRunaway = false;
+    let sawRunawayYoink = false;
+    for (let t = 0; t < 200 && simRunaway.status === 'playing'; t++) {
+      const px = simRunaway.player.x / TILE_SIZE;
+      // Full jump from pit edge over cols 17-19 pit to land triumphantly on col 20
+      const mask = INPUT_RIGHT | (px >= 16.9 && px <= 19.2 ? INPUT_JUMP : 0);
+      for (const ev of simRunaway.step(mask)) {
+        if (ev.type === 'tether_runaway') sawRunaway = true;
+        if (ev.type === 'tether_snap') sawRunawayYoink = true;
+      }
+    }
+    assert.ok(sawRunaway, 'Landing on col 20 with Beat 2 Runaway Anchor attached must emit tether_runaway');
+    assert.ok(sawRunawayYoink, 'Runaway Anchor sprinting left must yank player back with tether_snap');
+
+    // 4. Full 60Hz deterministic clear of 26x9 TETHER_SHOWCASE_ROOM:
+    //    Beat 1 (Option 1 Mid-Air Yoink): bait tether at pit edge -> pull back left & jump into (2,4) ✂ CUT -> anchor turns sad -> cross pit 1 -> Checkpoint
+    //    Beat 2 (Runaway Bolt): jump pit 2 -> mid-air grab -> Runaway Bolt sprints left -> razor-edge jump to (22,4) ✂ CUT -> Exit
+    const simWin = new Simulation(TETHER_SHOWCASE_ROOM);
+    let snips = 0;
+    let reachedCp = false;
+      let baitedBeat1 = false;
+      for (let t = 0; t < 560 && simWin.status === 'playing'; t++) {
+        const px = simWin.player.x / TILE_SIZE;
+        let mask = INPUT_RIGHT;
+          if (snips === 0) {
+            if (!baitedBeat1) {
+              if (simWin.tetherAnchors[0].attached) {
+                baitedBeat1 = true;
+                mask = INPUT_LEFT;
+              } else {
+                mask = INPUT_RIGHT;
+              }
+            } else {
+              // Run back left toward (2,4) ✂ CUT and jump up to snip it!
+              mask = px > 2.4 ? INPUT_LEFT : 0;
+              if (px <= 3.1 && px >= 1.7 && !(simWin.player.onGround && simWin.player.prevJumpHeld)) {
+                mask |= INPUT_JUMP;
+              }
+            }
+          } else if (px >= 5.5 && px <= 7.8) {
+            // Now free from Beat 1 tether — jump cleanly across pit 1 to Checkpoint!
+            mask |= INPUT_JUMP;
+          } else if (px >= 16.9 && px <= 19.2) {
+            // Beat 2: edge jump over pit 2 -> mid-air grab -> Runaway Bolt triggers
+            mask |= INPUT_JUMP;
+          } else if (snips === 1 && px >= 20.9 && px <= 22.2 && !(simWin.player.onGround && simWin.player.prevJumpHeld)) {
+            // Razor-edge jump up to far ✂ CUT at (22,4)
+            mask |= INPUT_JUMP;
+          }
+          for (const ev of simWin.step(mask)) {
+            if (ev.type === 'tether_snip') snips++;
+            if (ev.type === 'checkpoint') reachedCp = true;
+          }
+        }
+        assert.ok(reachedCp, 'Tether showcase clear run must reach Checkpoint at (11,6)');
+        assert.equal(snips, 2, `Should cleanly snip both tethers (got ${snips})`);
+        assert.ok(
+          simWin.tetherAnchors[0].severed && simWin.tetherAnchors[0].severedTicks > 0,
+          'Snipped anchor must enter sad severed state with severedTicks > 0',
+        );
+        assert.equal(
+          simWin.status,
+          'won',
+          `TETHER_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`,
+        );
+      });
 });

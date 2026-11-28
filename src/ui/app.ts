@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { SHRINK_RING_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { TETHER_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-ring') {
+      if (urlLevelId.toLowerCase() === 'showcase-tether') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseRing();
+        this.playShowcaseTether();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 24x9 Shrink Ring + Cloak / Runaway Cloak showcase stage */
-  playShowcaseRing(): void {
-    this.startPlayRoom(SHRINK_RING_SHOWCASE_ROOM, true);
+  /** Playtest the 26x9 Bungee Tether + Runaway Anchor + Scissors showcase stage */
+  playShowcaseTether(): void {
+    this.startPlayRoom(TETHER_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5662,6 +5662,30 @@ export class RiggedApp {
         case 'cloak_runaway':
           soundEngine.playDoorScurry();
           bridge.haptic('medium');
+          break;
+        case 'tether_attach':
+          soundEngine.playTetherLatch();
+          bridge.haptic('light');
+          break;
+        case 'tether_stretch':
+          soundEngine.playTetherStretch(ev.tension);
+          break;
+        case 'tether_snap':
+          soundEngine.playTetherYoink();
+          bridge.haptic('heavy');
+          this.hitStopCountdown = Math.max(this.hitStopCountdown, 2);
+          break;
+        case 'tether_runaway':
+          soundEngine.playDoorScurry();
+          bridge.haptic('medium');
+          break;
+        case 'tether_snip':
+          soundEngine.playScissorsSnip();
+          bridge.haptic('light');
+          break;
+        case 'tether_dull':
+          soundEngine.playScissorsDull();
+          bridge.haptic('heavy');
           break;
       }
     }

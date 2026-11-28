@@ -1,7 +1,15 @@
-import { GRID_ROWS, Tile, type CloakTileDef, type RoomData, type RoomEvent } from '../engine/types.ts';
-import { buildShrinkRingBeats } from '../engine/traps/shrinkRingTrap.ts';
+import {
+  GRID_ROWS,
+  Tile,
+  type CloakTileDef,
+  type RoomData,
+  type RoomEvent,
+  type TetherAnchorDef,
+  type TetherScissorsDef,
+} from '../engine/types.ts';
 import type { LevelPack } from '../services/types.ts';
 import { BOOTCAMP_ROOMS, parseAsciiRoom } from './bootcamp.ts';
+import { buildTetherVariant } from '../engine/traps/bungeeTetherTrap.ts';
 
 function makeLevel(
   id: string,
@@ -11,6 +19,8 @@ function makeLevel(
   extra?: {
     events?: readonly RoomEvent[];
     cloaks?: readonly CloakTileDef[];
+    tethers?: readonly TetherAnchorDef[];
+    scissors?: readonly TetherScissorsDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -24,73 +34,63 @@ function makeLevel(
     tiles: parseAsciiRoom(rows),
     events: extra?.events,
     cloaks: extra?.cloaks,
+    tethers: extra?.tethers,
+    scissors: extra?.scissors,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
-/**
- * Dedicated 24x9 playtest showcase stage for Shrinking Spike Ring + Ordered Cloak / Runaway Cloak.
- * Uses the modular `buildShrinkRingBeats()` helper so strictly ONE cloak is visible at a time.
- * Accessible via `?level=showcase-ring` or `window.__RIGGED_APP__.playShowcaseRing()`.
- */
-const SHOWCASE_RING_CONFIG = buildShrinkRingBeats([
-  {
-    id: 'ring-1',
-    triggerMinCol: 2,
-    triggerMaxCol: 3,
-    ringCenterCol: 11,
-    ringCenterRow: 6,
-    startRadiusPx: 504,
-    durationTicks: 180,
-    spikeDepthPx: 18,
-    killDelayTicks: 15,
-    cloakCol: 11,
-    cloakRow: 6,
-    hiddenTrap: {
-      type: 'drop_floor',
-      delayAfterRingTicks: 18,
-      label: 'MOVE!',
-    },
-  },
-  {
-    id: 'ring-2',
-    triggerMinCol: 14,
-    triggerMaxCol: 15,
-    ringCenterCol: 16,
-    ringCenterRow: 4,
-    startRadiusPx: 380,
-    durationTicks: 195,
-    spikeDepthPx: 18,
-    killDelayTicks: 12,
-    cloakCol: 20,
-    cloakRow: 6,
-    hiddenBehavior: {
-      type: 'runaway',
-      triggerDistPx: 86,
-      dir: -1,
-      targetCol: 16,
-      targetRow: 4,
-    },
-  },
-]);
+const SHOWCASE_TETHER_BEAT1 = buildTetherVariant('mid_air_yoink', {
+  id: 'tether-beat1',
+  anchorCol: 3,
+  anchorRow: 6,
+  attachTriggerCol: 5.8, // Surprise mid-air grab over pit 1!
+  maxLenPx: 196, // Ends mid-pit (~col 7.58) — physically impossible to cross tethered -> guaranteed "WHAT?!" YOINK!!
+  cutCol: 2,
+  cutRow: 4, // Behind anchor on takeoff side — zero chance of accidental snip on Jump #1!
+  pullAccel: 540,
+  snapSpeed: 660,
+});
 
-export const SHRINK_RING_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-ring',
-  'RING SHOWCASE',
-  'Step into the glass.',
+const SHOWCASE_TETHER_BEAT2 = buildTetherVariant('runaway_bolt', {
+  id: 'tether-beat2',
+  anchorCol: 14,
+  anchorRow: 6,
+  attachTriggerCol: 17.5, // Surprise mid-air grab over pit 2!
+  maxLenPx: 462, // Extreme razor-edge leash (~20% jump window) after bolt runs -2 tiles to 12.5!
+  cutCol: 22,
+  cutRow: 4,
+  pullAccel: 560,
+  snapSpeed: 660,
+  runawayTriggerCol: 19.3,
+  runawayDxCols: -2,
+  runawayDurationTicks: 14,
+});
+
+/**
+ * Dedicated 26x9 playtest showcase stage for Bungee Tether + Runaway Anchor + Scissors (✂ CUT).
+ * Accessible via `?level=showcase-tether` or `window.__RIGGED_APP__.playShowcaseTether()`.
+ */
+export const TETHER_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-tether',
+  'TETHER SHOWCASE',
+  'Stay on the leash.',
   [
-    '########################',
-    '#......................#',
-    '#......................#',
-    '#......................#',
-    '#......................#',
-    '#..............###.....#',
-    '#S...........C........E#',
-    '#####GG#################',
-    '#####^^####^############',
+    '##########################',
+    '#........................#',
+    '#........................#',
+    '#........................#',
+    '#........................#',
+    '#........................#',
+    '#S.........C...........E.#',
+    '######...########...######',
+    '######^^^########^^^######',
   ],
-  SHOWCASE_RING_CONFIG,
+  {
+    tethers: [SHOWCASE_TETHER_BEAT1.tether, SHOWCASE_TETHER_BEAT2.tether],
+    scissors: [...SHOWCASE_TETHER_BEAT1.scissors, ...SHOWCASE_TETHER_BEAT2.scissors],
+  },
 );
 
 /**

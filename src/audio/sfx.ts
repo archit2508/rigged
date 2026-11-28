@@ -313,6 +313,40 @@ export class SoundEngine {
     this.playTone('sine', 540, 180, 0.14, 0.1);
   }
 
+  playTetherLatch(): void {
+    // Crisp metallic latch-click + spring tick
+    this.playTone('square', 820, 460, 0.045, 0.12, 0);
+    this.playTone('triangle', 340, 520, 0.06, 0.1, 0.025);
+  }
+
+  playTetherStretch(tension = 0.85): void {
+    // Subtle pitch-rising rubber creak pulse
+    const t = Math.max(0, Math.min(1, (tension - 0.75) / 0.25));
+    const freq = 180 + t * 260;
+    this.playTone('sawtooth', freq, freq * 1.12, 0.055, 0.055 + t * 0.04);
+  }
+
+  playTetherYoink(): void {
+    // Punchy low-to-high rubber-band twang (140Hz -> 480Hz -> 190Hz) + cartoon whoosh
+    this.playTone('triangle', 140, 480, 0.11, 0.2, 0);
+    this.playTone('triangle', 480, 190, 0.16, 0.16, 0.09);
+    this.playNoise(0.14, 1500, 0.14, 0.02);
+  }
+
+  playScissorsSnip(): void {
+    // Crisp metallic double-click + high 1400Hz ping
+    this.playNoise(0.05, 3600, 0.16, 0);
+    this.playTone('triangle', 1400, 1620, 0.09, 0.14, 0.015);
+    this.playNoise(0.04, 4200, 0.13, 0.055);
+  }
+
+  playScissorsDull(): void {
+    // Dull metallic clank + sad cartoon bonk
+    this.playTone('square', 220, 150, 0.09, 0.14, 0);
+    this.playTone('sawtooth', 165, 92, 0.22, 0.16, 0.07);
+    this.playNoise(0.07, 900, 0.12, 0);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

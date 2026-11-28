@@ -249,6 +249,31 @@ export interface CloakTileDef {
   hiddenTrap?: CloakHiddenTrap;
 }
 
+export interface TetherAnchorDef {
+  id: string;
+  col: number;
+  row: number;
+  maxLenPx?: number; // Default 264 (5.5 tiles)
+  snapSpeed?: number; // Default 620
+  pullAccel?: number; // Continuous pull-back acceleration toward anchor (default 520 px/s^2)
+  attachTriggerCol?: number; // Surprise attach when player reaches this col (mid-jump / near exit!)
+  disguised?: boolean; // Default true (hidden until triggered!)
+  mode?: 'static' | 'runaway';
+  runawayTriggerCol?: number;
+  runawayDxCols?: number; // Default -4
+  runawayDurationTicks?: number; // Default 32
+}
+
+export interface TetherScissorsDef {
+  id: string;
+  col: number;
+  row: number;
+  anchorId?: string; // Stays hidden until this tether attaches (or any tether if omitted)
+  revealAfterScissorsId?: string; // Optional: stays hidden until another (e.g. dull) scissors is triggered
+  isDull?: boolean;
+  shortenPx?: number; // Default 72
+}
+
 export type RoomEventAction =
   | {
     type: 'shift_rect';
@@ -301,6 +326,10 @@ export type RoomEventAction =
     killDelayTicks?: number;
     rebound?: boolean;
     label?: string;
+  }
+  | {
+    type: 'attach_tether';
+    anchorId: string;
   };
 
 export interface RoomEvent {
@@ -319,6 +348,8 @@ export interface RoomData {
   tiles: TileType[]; // length (cols ?? GRID_COLS) * (rows ?? GRID_ROWS)
   events?: readonly RoomEvent[]; // Optional Evil Director morphing-room events
   cloaks?: readonly CloakTileDef[]; // Optional translucent Cloak / Runaway Cloak tiles
+  tethers?: readonly TetherAnchorDef[]; // Optional Bungee Tether anchors
+  scissors?: readonly TetherScissorsDef[]; // Optional Tether Scissors (✂ CUT) pickups
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -403,4 +434,10 @@ export type SimEvent =
   | { type: 'ring_tick'; cx: number; cy: number; urgency: number }
   | { type: 'ring_phase'; x: number; y: number }
   | { type: 'ring_dissolve'; cx: number; cy: number }
-  | { type: 'cloak_runaway'; fromX: number; fromY: number; toX: number; toY: number };
+  | { type: 'cloak_runaway'; fromX: number; fromY: number; toX: number; toY: number }
+  | { type: 'tether_attach'; x: number; y: number; anchorId: string }
+  | { type: 'tether_stretch'; x: number; y: number; tension: number }
+  | { type: 'tether_snap'; x: number; y: number }
+  | { type: 'tether_runaway'; fromX: number; fromY: number; toX: number; toY: number }
+  | { type: 'tether_snip'; x: number; y: number; anchorX: number; anchorY: number }
+  | { type: 'tether_dull'; x: number; y: number };
