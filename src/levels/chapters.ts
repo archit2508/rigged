@@ -1,4 +1,5 @@
-import { GRID_ROWS, Tile, type RoomData, type RoomEvent } from '../engine/types.ts';
+import { GRID_ROWS, Tile, type CloakTileDef, type RoomData, type RoomEvent } from '../engine/types.ts';
+import { buildShrinkRingBeats } from '../engine/traps/shrinkRingTrap.ts';
 import type { LevelPack } from '../services/types.ts';
 import { BOOTCAMP_ROOMS, parseAsciiRoom } from './bootcamp.ts';
 
@@ -9,6 +10,7 @@ function makeLevel(
   rows: readonly string[],
   extra?: {
     events?: readonly RoomEvent[];
+    cloaks?: readonly CloakTileDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -21,10 +23,75 @@ function makeLevel(
     rows: GRID_ROWS,
     tiles: parseAsciiRoom(rows),
     events: extra?.events,
+    cloaks: extra?.cloaks,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
+
+/**
+ * Dedicated 24x9 playtest showcase stage for Shrinking Spike Ring + Ordered Cloak / Runaway Cloak.
+ * Uses the modular `buildShrinkRingBeats()` helper so strictly ONE cloak is visible at a time.
+ * Accessible via `?level=showcase-ring` or `window.__RIGGED_APP__.playShowcaseRing()`.
+ */
+const SHOWCASE_RING_CONFIG = buildShrinkRingBeats([
+  {
+    id: 'ring-1',
+    triggerMinCol: 2,
+    triggerMaxCol: 3,
+    ringCenterCol: 11,
+    ringCenterRow: 6,
+    startRadiusPx: 504,
+    durationTicks: 180,
+    spikeDepthPx: 18,
+    killDelayTicks: 15,
+    cloakCol: 11,
+    cloakRow: 6,
+    hiddenTrap: {
+      type: 'drop_floor',
+      delayAfterRingTicks: 18,
+      label: 'MOVE!',
+    },
+  },
+  {
+    id: 'ring-2',
+    triggerMinCol: 14,
+    triggerMaxCol: 15,
+    ringCenterCol: 16,
+    ringCenterRow: 4,
+    startRadiusPx: 380,
+    durationTicks: 195,
+    spikeDepthPx: 18,
+    killDelayTicks: 12,
+    cloakCol: 20,
+    cloakRow: 6,
+    hiddenBehavior: {
+      type: 'runaway',
+      triggerDistPx: 86,
+      dir: -1,
+      targetCol: 16,
+      targetRow: 4,
+    },
+  },
+]);
+
+export const SHRINK_RING_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-ring',
+  'RING SHOWCASE',
+  'Step into the glass.',
+  [
+    '########################',
+    '#......................#',
+    '#......................#',
+    '#......................#',
+    '#......................#',
+    '#..............###.....#',
+    '#S...........C........E#',
+    '#####GG#################',
+    '#####^^####^############',
+  ],
+  SHOWCASE_RING_CONFIG,
+);
 
 /**
  * Chapter 2 — Double-Cross (Levels 07-12, Free)

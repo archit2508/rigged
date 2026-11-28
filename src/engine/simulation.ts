@@ -18,7 +18,21 @@ import {
   type TileType,
 } from './types.ts';
 
+import {
+  activateCloakForEvent,
+  createOrderedCloakStates,
+  createShrinkRingState,
+  evaluateShrinkRingHazard,
+  snapshotCloakTiles,
+  snapshotShrinkRings,
+  stepCloakTilesAndHiddenTraps,
+  stepShrinkRings,
+  type CloakTileState,
+  type ShrinkRingState,
+} from './traps/shrinkRingTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
+export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -84,6 +98,9 @@ export interface PlayerState {
   runCycle: number;
   panic: boolean;
   panicTicks: number;
+  isCloaked: boolean;
+  cloakGraceTicks: number;
+  smugTicks: number;
   alive: boolean;
   won: boolean;
   deathCause?: DeathCause;
@@ -415,6 +432,8 @@ export class Simulation {
   darts: DartProjectile[] = [];
   reverseZones: ReverseZoneState[] = [];
   movingChunks: MovingChunkState[] = [];
+  cloakTiles: CloakTileState[] = [];
+  shrinkRings: ShrinkRingState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -503,6 +522,9 @@ export class Simulation {
       runCycle: 0,
       panic: false,
       panicTicks: 0,
+      isCloaked: false,
+      cloakGraceTicks: 0,
+      smugTicks: 0,
       alive: true,
       won: false,
     };
@@ -522,6 +544,8 @@ export class Simulation {
     this.darts = [];
     this.reverseZones = [];
     this.movingChunks = [];
+    this.cloakTiles = createOrderedCloakStates(this.room.cloaks);
+    this.shrinkRings = [];
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -680,6 +704,8 @@ export class Simulation {
       d.prevX = d.x;
       d.prevY = d.y;
     }
+    snapshotCloakTiles(this.cloakTiles);
+    snapshotShrinkRings(this.shrinkRings);
 
     this.tick++;
     if (!this.hasMoved && inputMask !== 0) {
@@ -722,6 +748,7 @@ export class Simulation {
     if (p.controlLockTicks > 0) p.controlLockTicks--;
     if (p.springLaunchTicks > 0) p.springLaunchTicks--;
     if (p.panicTicks > 0) p.panicTicks--;
+    if (p.smugTicks > 0) p.smugTicks--;
     if (p.physicsModTicks > 0) {
       p.physicsModTicks--;
       if (p.physicsModTicks === 0) {
@@ -817,6 +844,8 @@ export class Simulation {
     this.updateSideSpikesAndDarts(events);
     this.updateReverseZones(events);
     this.updateDirectorEvents(jumpedThisTick, events);
+    this.updateCloakTiles(events);
+    this.updateShrinkRings(events);
 
     // Trigger split-second O_O panic expression whenever ANY nearby trap activates!
     this.triggerPanicFromEvents(events);
@@ -865,6 +894,14 @@ export class Simulation {
       ) {
         ex = ev.x;
         ey = ev.y;
+        isTrap = true;
+      } else if (ev.type === 'ring_spawn') {
+        ex = ev.cx;
+        ey = ev.cy;
+        isTrap = true;
+      } else if (ev.type === 'cloak_runaway') {
+        ex = ev.fromX;
+        ey = ev.fromY;
         isTrap = true;
       } else if (ev.type === 'door_scurry') {
         ex = ev.fromX;
@@ -1401,140 +1438,140 @@ export class Simulation {
     for (const ch of this.movingChunks) {
       if (ch.done) continue;
 
-        if (ch.pauseRemaining > 0) {
-          ch.pauseRemaining--;
-          continue;
-        }
+      if (ch.pauseRemaining > 0) {
+        ch.pauseRemaining--;
+        continue;
+      }
 
-        const seg = ch.segments[ch.segmentIndex];
-        if (!seg) {
-          ch.done = true;
-          continue;
-        }
+      const seg = ch.segments[ch.segmentIndex];
+      if (!seg) {
+        ch.done = true;
+        continue;
+      }
 
-        const segFromX = ch.segmentDir === 1 ? seg.fromX : seg.toX;
-        const segFromY = ch.segmentDir === 1 ? seg.fromY : seg.toY;
-        const segToX = ch.segmentDir === 1 ? seg.toX : seg.fromX;
-        const segToY = ch.segmentDir === 1 ? seg.toY : seg.fromY;
+      const segFromX = ch.segmentDir === 1 ? seg.fromX : seg.toX;
+      const segFromY = ch.segmentDir === 1 ? seg.fromY : seg.toY;
+      const segToX = ch.segmentDir === 1 ? seg.toX : seg.fromX;
+      const segToY = ch.segmentDir === 1 ? seg.toY : seg.fromY;
 
-        ch.ticks++;
-        const progress = Math.min(1, ch.ticks / Math.max(1, seg.durationTicks));
-        const eased = applyShiftEasing(progress, ch.easing);
-        ch.x = segFromX + (segToX - segFromX) * eased;
-        ch.y = segFromY + (segToY - segFromY) * eased;
+      ch.ticks++;
+      const progress = Math.min(1, ch.ticks / Math.max(1, seg.durationTicks));
+      const eased = applyShiftEasing(progress, ch.easing);
+      ch.x = segFromX + (segToX - segFromX) * eased;
+      ch.y = segFromY + (segToY - segFromY) * eased;
 
-        if (ch.ticks >= seg.durationTicks) {
-          ch.x = segToX;
-          ch.y = segToY;
-          ch.ticks = 0;
+      if (ch.ticks >= seg.durationTicks) {
+        ch.x = segToX;
+        ch.y = segToY;
+        ch.ticks = 0;
 
-          if (ch.segmentDir === 1) {
-            if (ch.segmentIndex < ch.segments.length - 1) {
-              ch.pauseRemaining = seg.pauseTicks;
-              ch.segmentIndex++;
-            } else if (ch.loop === 'pingpong') {
-              ch.pauseRemaining = seg.pauseTicks;
-              ch.segmentDir = -1;
-            } else {
-              ch.done = true;
-            }
+        if (ch.segmentDir === 1) {
+          if (ch.segmentIndex < ch.segments.length - 1) {
+            ch.pauseRemaining = seg.pauseTicks;
+            ch.segmentIndex++;
+          } else if (ch.loop === 'pingpong') {
+            ch.pauseRemaining = seg.pauseTicks;
+            ch.segmentDir = -1;
           } else {
-            if (ch.segmentIndex > 0) {
-              ch.pauseRemaining = ch.segments[ch.segmentIndex - 1].pauseTicks;
-              ch.segmentIndex--;
-            } else {
-              ch.pauseRemaining = ch.segments[0].pauseTicks;
-              ch.segmentDir = 1;
-            }
+            ch.done = true;
+          }
+        } else {
+          if (ch.segmentIndex > 0) {
+            ch.pauseRemaining = ch.segments[ch.segmentIndex - 1].pauseTicks;
+            ch.segmentIndex--;
+          } else {
+            ch.pauseRemaining = ch.segments[0].pauseTicks;
+            ch.segmentDir = 1;
           }
         }
+      }
 
-        const deltaX = ch.x - ch.prevX;
-        const deltaY = ch.y - ch.prevY;
+      const deltaX = ch.x - ch.prevX;
+      const deltaY = ch.y - ch.prevY;
 
-        // Carry player if standing on top of any solid tile in the chunk
-        let carried = false;
+      // Carry player if standing on top of any solid tile in the chunk
+      let carried = false;
+      for (const ct of ch.tiles) {
+        if (!this.isChunkTileSolid(ct.tile)) continue;
+        const prevBx = ch.prevX + ct.dx * TILE_SIZE;
+        const prevBy = ch.prevY + ct.dy * TILE_SIZE;
+        const standingOn =
+          p.x + p.w > prevBx + 2 &&
+          p.x < prevBx + TILE_SIZE - 2 &&
+          ((p.gravityDir === 1 && Math.abs(p.y + p.h - prevBy) <= 3.5) ||
+            (p.gravityDir === -1 && Math.abs(p.y - (prevBy + TILE_SIZE)) <= 3.5));
+        if (standingOn) {
+          if (deltaX !== 0) {
+            p.x += deltaX;
+            const minRow = Math.floor((p.y + 1) / TILE_SIZE);
+            const maxRow = Math.floor((p.y + p.h - 1) / TILE_SIZE);
+            if (deltaX > 0) {
+              const rightCol = Math.floor((p.x + p.w) / TILE_SIZE);
+              for (let r = minRow; r <= maxRow; r++) {
+                if (this.isCellSolid(rightCol, r)) {
+                  p.x = rightCol * TILE_SIZE - p.w;
+                  break;
+                }
+              }
+            } else {
+              const leftCol = Math.floor(p.x / TILE_SIZE);
+              for (let r = minRow; r <= maxRow; r++) {
+                if (this.isCellSolid(leftCol, r)) {
+                  p.x = (leftCol + 1) * TILE_SIZE;
+                  break;
+                }
+              }
+            }
+          }
+          if (deltaY !== 0) {
+            p.y += deltaY;
+            const minCol = Math.floor((p.x + 1) / TILE_SIZE);
+            const maxCol = Math.floor((p.x + p.w - 1) / TILE_SIZE);
+            if (deltaY > 0) {
+              const bottomRow = Math.floor((p.y + p.h) / TILE_SIZE);
+              for (let c = minCol; c <= maxCol; c++) {
+                if (this.isCellSolid(c, bottomRow)) {
+                  p.y = bottomRow * TILE_SIZE - p.h;
+                  break;
+                }
+              }
+            } else {
+              const topRow = Math.floor(p.y / TILE_SIZE);
+              for (let c = minCol; c <= maxCol; c++) {
+                if (this.isCellSolid(c, topRow)) {
+                  p.y = (topRow + 1) * TILE_SIZE;
+                  break;
+                }
+              }
+            }
+          }
+          carried = true;
+          break;
+        }
+      }
+
+      // Push player if moving wall/ceiling slides into them; crush if squeezed into static solid!
+      if (!carried) {
         for (const ct of ch.tiles) {
           if (!this.isChunkTileSolid(ct.tile)) continue;
-          const prevBx = ch.prevX + ct.dx * TILE_SIZE;
-          const prevBy = ch.prevY + ct.dy * TILE_SIZE;
-          const standingOn =
-            p.x + p.w > prevBx + 2 &&
-            p.x < prevBx + TILE_SIZE - 2 &&
-            ((p.gravityDir === 1 && Math.abs(p.y + p.h - prevBy) <= 3.5) ||
-              (p.gravityDir === -1 && Math.abs(p.y - (prevBy + TILE_SIZE)) <= 3.5));
-          if (standingOn) {
-            if (deltaX !== 0) {
-              p.x += deltaX;
-              const minRow = Math.floor((p.y + 1) / TILE_SIZE);
-              const maxRow = Math.floor((p.y + p.h - 1) / TILE_SIZE);
-              if (deltaX > 0) {
-                const rightCol = Math.floor((p.x + p.w) / TILE_SIZE);
-                for (let r = minRow; r <= maxRow; r++) {
-                  if (this.isCellSolid(rightCol, r)) {
-                    p.x = rightCol * TILE_SIZE - p.w;
-                    break;
-                  }
-                }
-              } else {
-                const leftCol = Math.floor(p.x / TILE_SIZE);
-                for (let r = minRow; r <= maxRow; r++) {
-                  if (this.isCellSolid(leftCol, r)) {
-                    p.x = (leftCol + 1) * TILE_SIZE;
-                    break;
-                  }
-                }
-              }
+          const bx = ch.x + ct.dx * TILE_SIZE;
+          const by = ch.y + ct.dy * TILE_SIZE;
+          if (this.rectsOverlap(p.x, p.y, p.w, p.h, bx, by, TILE_SIZE, TILE_SIZE)) {
+            if (Math.abs(deltaX) >= Math.abs(deltaY)) {
+              p.x = deltaX >= 0 ? bx + TILE_SIZE : bx - p.w;
+            } else {
+              p.y = deltaY >= 0 ? by + TILE_SIZE : by - p.h;
             }
-            if (deltaY !== 0) {
-              p.y += deltaY;
-              const minCol = Math.floor((p.x + 1) / TILE_SIZE);
-              const maxCol = Math.floor((p.x + p.w - 1) / TILE_SIZE);
-              if (deltaY > 0) {
-                const bottomRow = Math.floor((p.y + p.h) / TILE_SIZE);
-                for (let c = minCol; c <= maxCol; c++) {
-                  if (this.isCellSolid(c, bottomRow)) {
-                    p.y = bottomRow * TILE_SIZE - p.h;
-                    break;
-                  }
-                }
-              } else {
-                const topRow = Math.floor(p.y / TILE_SIZE);
-                for (let c = minCol; c <= maxCol; c++) {
-                  if (this.isCellSolid(c, topRow)) {
-                    p.y = (topRow + 1) * TILE_SIZE;
-                    break;
-                  }
-                }
-              }
-            }
-            carried = true;
-            break;
-          }
-        }
-
-        // Push player if moving wall/ceiling slides into them; crush if squeezed into static solid!
-        if (!carried) {
-          for (const ct of ch.tiles) {
-            if (!this.isChunkTileSolid(ct.tile)) continue;
-            const bx = ch.x + ct.dx * TILE_SIZE;
-            const by = ch.y + ct.dy * TILE_SIZE;
-            if (this.rectsOverlap(p.x, p.y, p.w, p.h, bx, by, TILE_SIZE, TILE_SIZE)) {
-              if (Math.abs(deltaX) >= Math.abs(deltaY)) {
-                p.x = deltaX >= 0 ? bx + TILE_SIZE : bx - p.w;
-              } else {
-                p.y = deltaY >= 0 ? by + TILE_SIZE : by - p.h;
-              }
-                if (ch.crushPlayer && this.isPlayerInsideSolidOrOtherChunk(ch.id)) {
-                  this.killPlayer('crush', events);
-                  return true;
-                }
-              }
+            if (ch.crushPlayer && this.isPlayerInsideSolidOrOtherChunk(ch.id)) {
+              this.killPlayer('crush', events);
+              return true;
             }
           }
         }
-        return false;
       }
+    }
+    return false;
+  }
 
   private isPlayerInsideSolidOrOtherChunk(excludeChunkId?: string): boolean {
     const p = this.player;
@@ -2006,7 +2043,60 @@ export class Simulation {
         y: act.toRow * TILE_SIZE + TILE_SIZE * 0.5,
         label: act.label ?? 'OVER HERE!',
       });
+    } else if (act.type === 'spawn_shrink_ring') {
+      const ring = createShrinkRingState({
+        id: ev.id,
+        centerCol: act.centerCol,
+        centerRow: act.centerRow,
+        startRadiusPx: act.startRadiusPx,
+        durationTicks: act.durationTicks,
+        spikeDepthPx: act.spikeDepthPx,
+        killDelayTicks: act.killDelayTicks,
+        rebound: act.rebound,
+      });
+      this.shrinkRings.push(ring);
+      // Automatically activate the ordered cloak for this ring & remove any previous cloak!
+      activateCloakForEvent(this.cloakTiles, ev.id);
+      events.push({
+        type: 'ring_spawn',
+        cx: ring.cx,
+        cy: ring.cy,
+        startRadius: ring.startRadius,
+        label: act.label,
+      });
     }
+  }
+
+  private updateCloakTiles(events: SimEvent[]): void {
+    const p = this.player;
+    const touchingActiveCloak = stepCloakTilesAndHiddenTraps({
+      cloaks: this.cloakTiles,
+      pcx: p.x + p.w * 0.5,
+      pcy: p.y + p.h * 0.5,
+      cols: this.cols,
+      rows: this.rows,
+      tiles: this.tiles,
+      tick: this.tick,
+      firedEvents: this.firedEvents,
+      events,
+      onTileMutated: () => {
+        this.tileMutationVersion++;
+      },
+    });
+
+    if (touchingActiveCloak) {
+      p.isCloaked = true;
+      p.cloakGraceTicks = 3; // 3-tick coyote grace so 1-2px stopping momentum never feels unfair
+    } else if (p.cloakGraceTicks > 0) {
+      p.cloakGraceTicks--;
+      p.isCloaked = true;
+    } else {
+      p.isCloaked = false;
+    }
+  }
+
+  private updateShrinkRings(events: SimEvent[]): void {
+    stepShrinkRings(this.shrinkRings, events);
   }
 
   private checkHazards(events: SimEvent[]): boolean {
@@ -2103,44 +2193,60 @@ export class Simulation {
     for (const ch of this.movingChunks) {
       for (const ct of ch.tiles) {
         if (ct.tile !== Tile.SPIKE) continue;
-          const dir: SpikeDir = ct.spikeDir ?? 'up';
-          const tx = ch.x + ct.dx * TILE_SIZE;
-          const ty = ch.y + ct.dy * TILE_SIZE;
-          let sx: number;
-          let sy: number;
-          let sw: number;
-          let sh: number;
-          if (dir === 'up') {
-            sx = tx + 8;
-            sy = ty + TILE_SIZE - 20;
-            sw = TILE_SIZE - 16;
-            sh = 20;
-          } else if (dir === 'down') {
-            sx = tx + 8;
-            sy = ty;
-            sw = TILE_SIZE - 16;
-            sh = 20;
-          } else if (dir === 'right') {
-            sx = tx;
-            sy = ty + 8;
-            sw = 20;
-            sh = TILE_SIZE - 16;
-          } else {
-            // 'left'
-            sx = tx + TILE_SIZE - 20;
-            sy = ty + 8;
-            sw = 20;
-            sh = TILE_SIZE - 16;
-          }
-          if (this.rectsOverlap(p.x + 2, p.y + 2, p.w - 4, p.h - 4, sx, sy, sw, sh)) {
-            this.killPlayer('spike', events);
-            return true;
-          }
+        const dir: SpikeDir = ct.spikeDir ?? 'up';
+        const tx = ch.x + ct.dx * TILE_SIZE;
+        const ty = ch.y + ct.dy * TILE_SIZE;
+        let sx: number;
+        let sy: number;
+        let sw: number;
+        let sh: number;
+        if (dir === 'up') {
+          sx = tx + 8;
+          sy = ty + TILE_SIZE - 20;
+          sw = TILE_SIZE - 16;
+          sh = 20;
+        } else if (dir === 'down') {
+          sx = tx + 8;
+          sy = ty;
+          sw = TILE_SIZE - 16;
+          sh = 20;
+        } else if (dir === 'right') {
+          sx = tx;
+          sy = ty + 8;
+          sw = 20;
+          sh = TILE_SIZE - 16;
+        } else {
+          // 'left'
+          sx = tx + TILE_SIZE - 20;
+          sy = ty + 8;
+          sw = 20;
+          sh = TILE_SIZE - 16;
+        }
+        if (this.rectsOverlap(p.x + 2, p.y + 2, p.w - 4, p.h - 4, sx, sy, sw, sh)) {
+          this.killPlayer('spike', events);
+          return true;
         }
       }
-
-      return false;
     }
+
+    // Active Shrinking / Rebounding Spike Rings
+    const ringOutcome = evaluateShrinkRingHazard(
+      this.shrinkRings,
+      p.x + p.w * 0.5,
+      p.y + p.h * 0.5,
+      p.isCloaked,
+      events,
+    );
+    if (ringOutcome === 'kill') {
+      this.killPlayer('shrink_ring', events);
+      return true;
+    }
+    if (ringOutcome === 'phase') {
+      p.smugTicks = 36;
+    }
+
+    return false;
+  }
 
   private finishVictory(doorX: number, doorY: number, ceilingMounted: boolean, events: SimEvent[]): boolean {
     const p = this.player;
@@ -2263,6 +2369,13 @@ export class Simulation {
         const scx = ds.col * TILE_SIZE + TILE_SIZE * 0.5;
         const scy = ds.dir === 'up' ? ds.row * TILE_SIZE : (ds.row + 1) * TILE_SIZE;
         if (Math.hypot(pcx - scx, pcy - scy) < TILE_SIZE * 1.2) return true;
+      }
+    }
+
+    for (const ring of this.shrinkRings) {
+      if (ring.phase === 'shrinking' && ring.ticks >= ring.killDelayTicks && ring.radius > 6 && !p.isCloaked) {
+        const d = Math.hypot(pcx - ring.cx, pcy - ring.cy);
+        if (ring.radius - d < 96) return true;
       }
     }
 

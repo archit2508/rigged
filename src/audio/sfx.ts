@@ -290,6 +290,29 @@ export class SoundEngine {
     this.playNoise(0.22, 340, 0.16);
   }
 
+  playRingSpawn(): void {
+    // Rising crimson lock-on warning siren
+    this.playTone('sawtooth', 260, 680, 0.22, 0.13, 0);
+    this.playTone('triangle', 520, 880, 0.16, 0.1, 0.08);
+  }
+
+  playRingTick(urgency: number): void {
+    // Escalating radar/heartbeat pulse as the spike ring closes in
+    const u = Math.max(0, Math.min(1, urgency));
+    const freq = 300 + u * 520;
+    this.playTone('triangle', freq, freq * 0.72, 0.055, 0.07 + u * 0.07);
+  }
+
+  playRingPhase(): void {
+    // Ethereal cyan shimmer when spikes pass harmlessly through a cloaked player!
+    this.playTone('sine', 740, 1480, 0.2, 0.14, 0);
+    this.playTone('triangle', 1110, 1760, 0.22, 0.1, 0.04);
+  }
+
+  playRingDissolve(): void {
+    this.playTone('sine', 540, 180, 0.14, 0.1);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, SHRINK_RING_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { decodeRoomPayload, encodeRoomPayload } from '../src/levels/codec.ts';
 
 function makeWideRoom(id: string, rows: readonly string[], events?: RoomData['events']): RoomData {
@@ -396,7 +396,7 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     const rendererSrc = readFileSync(resolve(process.cwd(), 'src/engine/renderer.ts'), 'utf8');
     assert.ok(
       rendererSrc.includes('if (t === Tile.SPIKE) hasSpike = true;') &&
-        rendererSrc.includes('if (hasSpike)'),
+      rendererSrc.includes('if (hasSpike)'),
       'computeConcealedPitCells must require a real Tile.SPIKE below before drawing concealed pit masonry',
     );
   });
@@ -646,5 +646,77 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     // Because its hitbox is at the TOP of row 5 (dir='down', y..y+20), standing on row 6 must NOT die!
     for (let t = 0; t < 15; t++) sim.step(0);
     assert.equal(sim.status, 'playing', 'Downward ceiling spike at top of row 5 must not hit standing player on row 6');
+  });
+
+  it('Shrinking Spike Ring kills uncloaked players, phases harmlessly through cloaked players, and supports Runaway Cloak betrayal', () => {
+    // 1. Uncloaked player standing still gets sliced by Shrink Ring
+    const simKill = new Simulation(SHRINK_RING_SHOWCASE_ROOM);
+    for (let t = 0; t < 240 && simKill.status === 'playing'; t++) {
+      // Nudge into col 2 to trigger Ring #1, then stand still outside the Cloak
+      simKill.step(t < 24 ? INPUT_RIGHT : 0);
+    }
+    assert.equal(simKill.status, 'dead', 'Uncloaked player must be killed by Shrinking Spike Ring');
+    assert.equal(simKill.player.deathCause, 'shrink_ring');
+
+    // 2. Runaway Cloak bolts away with cloak_runaway when approached within 1.8 tiles (86px)
+    const simRunaway = new Simulation(SHRINK_RING_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 13, row: 6 },
+    });
+    let sawRunaway = false;
+    for (let t = 0; t < 140 && simRunaway.status === 'playing'; t++) {
+      for (const ev of simRunaway.step(INPUT_RIGHT)) {
+        if (ev.type === 'cloak_runaway') sawRunaway = true;
+      }
+    }
+    assert.ok(sawRunaway, 'Approaching Runaway Cloak within 1.8 tiles must trigger cloak_runaway betrayal');
+
+    // 3. Full 60Hz deterministic clear of 24x9 SHRINK_RING_SHOWCASE_ROOM (Beat 1 Cloak -> Checkpoint -> Beat 2 Real Cloak -> Exit)
+    const simWin = new Simulation(SHRINK_RING_SHOWCASE_ROOM);
+    let phaseCount = 0;
+    let reachedCheckpoint = false;
+    for (let t = 0; t < 620 && simWin.status === 'playing'; t++) {
+      const px = simWin.player.x / TILE_SIZE;
+      const py = simWin.player.y / TILE_SIZE;
+      let mask = 0;
+      if (!reachedCheckpoint) {
+        if (px < 10.95) {
+          mask = INPUT_RIGHT;
+          if (px >= 3.9 && px <= 5.6) mask |= INPUT_JUMP; // hop over Ghost pit at cols 5-6
+        } else if (simWin.shrinkRings.some((r) => r.id === 'ring-1' && r.phase !== 'done')) {
+          mask = 0; // hide inside Cloak #1 at (11,6) until Ring #1 dissolves!
+        } else {
+          mask = INPUT_RIGHT; // leave immediately before 0.3s camp-punish drops (11,7)!
+        }
+      } else {
+        // Beat 2: trigger Ring #2 at col 14, chase Runaway Cloak at (20,6) so it leaps to (16,4),
+        // then turn back and hop onto the (15..17, 5) ledge to hide inside it!
+        const ring2 = simWin.shrinkRings.find((r) => r.id === 'ring-2');
+        const baitCloak = simWin.cloakTiles.find((c) => c.id === 'ring-2-cloak');
+        if (!ring2 || baitCloak?.phase === 'idle') {
+          mask = INPUT_RIGHT;
+        } else if (ring2.phase !== 'done') {
+          if (px > 16.55) {
+            // Jump left onto the row 5 ledge (cols 15..17) and hold jump until over the ledge
+            mask = INPUT_LEFT | (px > 17.3 ? INPUT_JUMP : 0);
+          } else if (px < 16.05) {
+            mask = INPUT_RIGHT;
+          } else {
+            mask = 0; // stay hidden inside the settled Runaway Cloak at (16,4)!
+          }
+        } else {
+          mask = INPUT_RIGHT; // drop straight into Exit at (22,6)!
+        }
+      }
+      for (const ev of simWin.step(mask)) {
+        if (ev.type === 'ring_phase') phaseCount++;
+        if (ev.type === 'checkpoint') reachedCheckpoint = true;
+      }
+      // Strictly at most ONE cloak may be visible at any tick!
+      const visibleCount = simWin.cloakTiles.filter((c) => c.visible).length;
+      assert.ok(visibleCount <= 1, `Expected <= 1 visible cloak at a time, got ${visibleCount}`);
+    }
+    assert.ok(reachedCheckpoint, 'Showcase clear run must activate Beat 2 Checkpoint');
+    assert.ok(phaseCount >= 2, `Player should phase harmlessly through both rings (saw ${phaseCount})`);
+    assert.equal(simWin.status, 'won', `Showcase stage must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`);
   });
 });

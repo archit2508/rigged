@@ -33,6 +33,7 @@ const CAUSE_LABELS: Record<DeathCause, string> = {
   dart: 'Wall Dart',
   crush: 'Wall Crusher',
   fake_exit: 'Fake Exit',
+  shrink_ring: 'Spike Ring',
   pit: 'Ghost Pit',
   void: 'Sky Void',
 };

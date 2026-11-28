@@ -19,6 +19,7 @@ import {
   tileIndex,
   type CeilingSlamState,
   type CheckpointState,
+  type CloakTileState,
   type DartProjectile,
   type DelayedSpikeState,
   type FakeExitState,
@@ -29,6 +30,7 @@ import {
   type PopWallState,
   type ReverseZoneState,
   type RunningDoorState,
+  type ShrinkRingState,
   type SideSpikeState,
   type TrollSpringState,
 } from './simulation.ts';
@@ -410,9 +412,11 @@ export class GameRenderer {
                 ? 'BONK!'
                 : ev.cause === 'delayed_spike'
                   ? 'GOTCHA!'
-                  : ev.cause === 'pit'
-                    ? 'WHOOPS!'
-                    : 'SPLAT!';
+                  : ev.cause === 'shrink_ring'
+                    ? 'SLICED!'
+                    : ev.cause === 'pit'
+                      ? 'WHOOPS!'
+                      : 'SPLAT!';
             this.addPop(ev.x, ev.y - 20, label, '#dc2626');
           }
           break;
@@ -498,6 +502,29 @@ export class GameRenderer {
           this.spawnBurst(ev.x, ev.y, 12, '#a855f7', 175, 22, 160);
           if (!silentPops && ev.label) {
             this.addPop(ev.x, ev.y - 22, ev.label, '#7e22ce');
+          }
+          break;
+        case 'ring_spawn':
+          this.addShake(0.3);
+          this.spawnBurst(ev.cx, ev.cy, 10, '#ef4444', 150, 20, 40);
+          if (!silentPops && ev.label) {
+            this.addPop(ev.cx, ev.cy - 28, ev.label, '#dc2626');
+          }
+          break;
+        case 'ring_phase':
+          this.spawnBurst(ev.x, ev.y, 16, '#38bdf8', 180, 24, 90);
+          this.spawnBurst(ev.x, ev.y, 8, '#e0f2fe', 140, 20, 60);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 26, 'PHASE!', '#0284c7');
+          }
+          break;
+        case 'ring_dissolve':
+          this.spawnBurst(ev.cx, ev.cy, 14, '#f87171', 160, 20, 80);
+          break;
+        case 'cloak_runaway':
+          this.spawnBurst(ev.fromX, ev.fromY + 12, 10, '#38bdf8', 150, 22, 180);
+          if (!silentPops) {
+            this.addPop(ev.fromX, ev.fromY - 26, 'SIKE!!', '#0284c7');
           }
           break;
       }
@@ -940,6 +967,11 @@ export class GameRenderer {
       if (fe.col < minVisCol || fe.col > maxVisCol) continue;
       this.drawFakeExit(ctx, fe, opts.frameTime);
     }
+    const hasActiveRing = activeSim.shrinkRings.some((sr) => sr.phase !== 'done');
+    for (const ct of activeSim.cloakTiles) {
+      if (!ct.visible) continue;
+      this.drawCloakTile(ctx, ct, opts.frameTime, renderAlpha);
+    }
     for (const rd of runningDoors) {
       this.drawRunningDoor(ctx, rd, opts.frameTime, renderAlpha);
     }
@@ -966,7 +998,15 @@ export class GameRenderer {
     // 11. Live Player (frozen in O_O panic during 45ms hit-stop!)
     if (opts.mode === 'play' && (activeSim.player.alive || opts.hitStopActive)) {
       const playerAlpha = opts.hitStopActive ? 1 : renderAlpha;
-      this.drawPlayer(ctx, activeSim.player, this.palette.playerBody, 1, opts.frameTime, playerAlpha);
+      this.drawPlayer(
+        ctx,
+        activeSim.player,
+        this.palette.playerBody,
+        1,
+        opts.frameTime,
+        playerAlpha,
+        hasActiveRing,
+      );
 
       // Bright 2-frame impact ring on death hit-stop (zero full-canvas wash!)
       if (opts.hitStopActive && (opts.hitStopFrame === 1 || opts.hitStopFrame === 2)) {
@@ -987,6 +1027,12 @@ export class GameRenderer {
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    // 11b. Active Shrinking / Rebounding Spike Rings (drawn above player so spikes visibly phase through!)
+    for (const sr of activeSim.shrinkRings) {
+      if (sr.phase === 'done') continue;
+      this.drawShrinkRing(ctx, sr, opts.frameTime, renderAlpha);
     }
 
     // 12. Diegetic pre-move onboarding prompts on Room 01 (fades out the instant player moves!)
@@ -2049,6 +2095,197 @@ export class GameRenderer {
     }
   }
 
+  private drawCloakTile(
+    ctx: CanvasRenderingContext2D,
+    ct: CloakTileState,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const rx = ct.prevX + (ct.x - ct.prevX) * renderAlpha;
+    const ry = ct.prevY + (ct.y - ct.prevY) * renderAlpha;
+    const cx = rx + TILE_SIZE * 0.5;
+    const pulse = 0.78 + Math.sin(time * 0.008) * 0.22;
+    const scurrying = ct.phase === 'scurrying';
+    const isUsable = ct.phase === 'idle' || ct.phase === 'settled';
+
+    ctx.save();
+    if (scurrying) {
+      const stride = Math.sin(ct.ticks * 1.25) * 9;
+      ctx.strokeStyle = this.palette.isDark ? '#e0f2fe' : this.palette.ink;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, ry + TILE_SIZE - 4);
+      ctx.lineTo(cx - 6 + stride, ry + TILE_SIZE + 8);
+      ctx.moveTo(cx + 6, ry + TILE_SIZE - 4);
+      ctx.lineTo(cx + 6 - stride, ry + TILE_SIZE + 8);
+      ctx.moveTo(rx + 6, ry + 24);
+      ctx.lineTo(rx - 2 - stride * 0.5, ry + 20);
+      ctx.moveTo(rx + TILE_SIZE - 6, ry + 24);
+      ctx.lineTo(rx + TILE_SIZE + 2 - stride * 0.5, ry + 20);
+      ctx.stroke();
+    }
+
+    // Glowing translucent cyan dashed-glass 1x1 tile
+    ctx.fillStyle = `rgba(56, 189, 248, ${(isUsable ? 0.28 : 0.2) * pulse})`;
+    ctx.beginPath();
+    ctx.roundRect(rx + 3, ry + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+    ctx.fill();
+
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([6, 4]);
+    ctx.lineDashOffset = -(time * 0.025) % 10;
+    ctx.beginPath();
+    ctx.roundRect(rx + 3, ry + 3, TILE_SIZE - 6, TILE_SIZE - 6, 8);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (scurrying) {
+      // Cheeky running eyes on the Runaway Cloak!
+      const eyeY = ry + 19;
+      const look = ct.facing * 1.5;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx - 5, eyeY, 3.5, 0, Math.PI * 2);
+      ctx.arc(cx + 5, eyeY, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(cx - 5 + look, eyeY, 1.5, 0, Math.PI * 2);
+      ctx.arc(cx + 5 + look, eyeY, 1.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isUsable) {
+      // Clean diegetic downward chevron inside the cyan glass (no noisy text banner)
+      const bob = Math.sin(time * 0.008) * 2;
+      ctx.fillStyle = 'rgba(186, 230, 253, 0.78)';
+      ctx.beginPath();
+      ctx.moveTo(cx - 6, ry + 18 + bob);
+      ctx.lineTo(cx + 6, ry + 18 + bob);
+      ctx.lineTo(cx, ry + 26 + bob);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private drawShrinkRing(
+    ctx: CanvasRenderingContext2D,
+    ring: ShrinkRingState,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const r = Math.max(0, ring.prevRadius + (ring.radius - ring.prevRadius) * renderAlpha);
+    if (r < 3 && ring.phase !== 'rebound_pause') return;
+    const isTelegraph = ring.phase === 'shrinking' && ring.ticks < ring.killDelayTicks;
+    const isExpanding = ring.phase === 'expanding';
+
+    ctx.save();
+
+    if (ring.phase === 'rebound_pause') {
+      ctx.fillStyle = `rgba(239, 68, 68, ${0.4 + Math.sin(time * 0.05) * 0.3})`;
+      ctx.beginPath();
+      ctx.arc(ring.cx, ring.cy, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    if (isTelegraph) {
+      const flash = Math.floor(ring.ticks / 2) % 2 === 0 ? 0.85 : 0.35;
+      ctx.strokeStyle = `rgba(239, 68, 68, ${flash})`;
+      ctx.lineWidth = 5;
+      ctx.setLineDash([14, 10]);
+      ctx.beginPath();
+      ctx.arc(ring.cx, ring.cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+      return;
+    }
+
+    // Subtle dark-red radial motion lines outside the rim
+    const motionCount = Math.max(12, Math.min(32, Math.floor((2 * Math.PI * r) / 56)));
+    ctx.strokeStyle = 'rgba(185, 28, 28, 0.34)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < motionCount; i++) {
+      const ang = (i / motionCount) * Math.PI * 2 + time * 0.0008;
+      const inner = r + 5;
+      const outer = r + 15 + (i % 2) * 6;
+      ctx.moveTo(ring.cx + Math.cos(ang) * inner, ring.cy + Math.sin(ang) * inner);
+      ctx.lineTo(ring.cx + Math.cos(ang) * outer, ring.cy + Math.sin(ang) * outer);
+    }
+    ctx.stroke();
+
+    // Metallic red-tipped spikes evenly spaced around the INNER circumference (outward on rebound!)
+    const spikeSpacing = 22;
+    const spikeCount = Math.max(8, Math.floor((2 * Math.PI * r) / spikeSpacing));
+    const spikeDepth = Math.min(ring.spikeDepth, r * 0.65);
+    const halfBaseAng = Math.min(0.14, 8 / Math.max(24, r));
+
+    for (let i = 0; i < spikeCount; i++) {
+      const ang = (i / spikeCount) * Math.PI * 2;
+      const b1x = ring.cx + Math.cos(ang - halfBaseAng) * r;
+      const b1y = ring.cy + Math.sin(ang - halfBaseAng) * r;
+      const b2x = ring.cx + Math.cos(ang + halfBaseAng) * r;
+      const b2y = ring.cy + Math.sin(ang + halfBaseAng) * r;
+      const tipR = isExpanding ? r + spikeDepth : Math.max(0, r - spikeDepth);
+      const tx = ring.cx + Math.cos(ang) * tipR;
+      const ty = ring.cy + Math.sin(ang) * tipR;
+
+      ctx.fillStyle = this.palette.spikeMetal;
+      ctx.beginPath();
+      ctx.moveTo(b1x, b1y);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(b2x, b2y);
+      ctx.closePath();
+      ctx.fill();
+
+      // Red tip accent
+      const midR = isExpanding ? r + spikeDepth * 0.58 : r - spikeDepth * 0.58;
+      const t1x = ring.cx + Math.cos(ang - halfBaseAng * 0.42) * midR;
+      const t1y = ring.cy + Math.sin(ang - halfBaseAng * 0.42) * midR;
+      const t2x = ring.cx + Math.cos(ang + halfBaseAng * 0.42) * midR;
+      const t2y = ring.cy + Math.sin(ang + halfBaseAng * 0.42) * midR;
+      ctx.fillStyle = this.palette.spikeTip;
+      ctx.beginPath();
+      ctx.moveTo(t1x, t1y);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(t2x, t2y);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(b1x, b1y);
+      ctx.lineTo(tx, ty);
+      ctx.lineTo(b2x, b2y);
+      ctx.closePath();
+      ctx.stroke();
+    }
+
+    // Thick dark-steel & crimson outer ring frame (lineWidth: 6)
+    ctx.strokeStyle = '#1f171a';
+    ctx.lineWidth = 8;
+    ctx.beginPath();
+    ctx.arc(ring.cx, ring.cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(ring.cx, ring.cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   private drawPlayer(
     ctx: CanvasRenderingContext2D,
     p: PlayerState,
@@ -2056,9 +2293,10 @@ export class GameRenderer {
     alpha: number,
     time: number,
     renderAlpha = 1,
+    hasActiveRing = false,
   ): void {
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = p.isCloaked ? alpha * 0.42 : alpha;
 
     const rx = p.prevX + (p.x - p.prevX) * renderAlpha;
     const ry = p.prevY + (p.y - p.prevY) * renderAlpha;
@@ -2069,6 +2307,8 @@ export class GameRenderer {
     if (p.gravityDir === -1) {
       ctx.scale(1, -1);
     }
+
+    const ringTerrified = hasActiveRing && p.alive && !p.won && p.smugTicks === 0;
 
     const bob = p.onGround && Math.abs(p.vx) > 25 ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5 : 0;
     const tilt = Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
@@ -2087,11 +2327,19 @@ export class GameRenderer {
     ctx.fillRect(2 - stride, -3, 5, 4);
 
     ctx.fillStyle = bodyColor;
-    ctx.strokeStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
+    ctx.strokeStyle = p.isCloaked
+      ? '#38bdf8'
+      : this.palette.isDark
+        ? '#fef3c7'
+        : this.palette.ink;
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.roundRect(left, top, w, h - 2, 6);
     ctx.fill();
+    if (p.isCloaked) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
+      ctx.fill();
+    }
     ctx.stroke();
 
     if (this.palette.isDark) {
@@ -2108,8 +2356,8 @@ export class GameRenderer {
     const lookX = p.won ? 0 : p.facing * 2.4;
     const eyeY = top + 11;
 
-    if (p.won) {
-      // Cheerful victorious ^_^ face when settled in the doorway
+    if (p.won || (p.smugTicks > 0 && !p.panic)) {
+      // Cheerful victorious / smug ^_^ face when settled in doorway or after phasing through a ring!
       ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 2;
       ctx.lineCap = 'round';
@@ -2123,6 +2371,51 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, top + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
+    } else if (ringTerrified) {
+      // Crisp fearful face: wide eyes darting left & right + worried eyebrows + fearful mouth + sweat drop
+      const dartDir = Math.sin(time * 0.011) >= 0 ? 1 : -1;
+      const pupilShift = dartDir * 2.2;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(-4.9, eyeY, 4.7, 0, Math.PI * 2);
+      ctx.arc(4.9, eyeY, 4.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Darting pupils looking left and right in fear
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.9 + pupilShift, eyeY, 1.45, 0, Math.PI * 2);
+      ctx.arc(4.9 + pupilShift, eyeY, 1.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Worried angled eyebrows
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8.2, eyeY - 5.2);
+      ctx.lineTo(-2.4, eyeY - 6.6);
+      ctx.moveTo(8.2, eyeY - 5.2);
+      ctx.lineTo(2.4, eyeY - 6.6);
+      ctx.stroke();
+
+      // Clean fearful open-O / worried frown mouth
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(0, top + 20.5, 3.1, 3.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Nervous cyan sweat drop beside head
+      const dropY = top + 3 + ((time * 0.016) % 5);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(w * 0.5 + 3.5, dropY - 3.5);
+      ctx.quadraticCurveTo(w * 0.5 + 6, dropY + 1, w * 0.5 + 3.5, dropY + 2.5);
+      ctx.quadraticCurveTo(w * 0.5 + 1, dropY + 1, w * 0.5 + 3.5, dropY - 3.5);
+      ctx.fill();
     } else if (p.panic) {
       const jitter = Math.sin(time * 0.45) * 0.9;
       ctx.fillStyle = '#ffffff';
@@ -2170,6 +2463,29 @@ export class GameRenderer {
     }
 
     ctx.restore();
+
+    // Floating cyan HIDDEN ✓ badge while cloaked during an active Shrink Ring
+    if (p.isCloaked && hasActiveRing && p.alive && !p.won) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '800 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const bx = rx + p.w * 0.5;
+      const by = (p.gravityDir === 1 ? ry - 12 : ry + p.h + 12) + Math.sin(time * 0.01) * 1.5;
+      const label = 'HIDDEN ✓';
+      const bw = ctx.measureText(label).width + 10;
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.9)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bx - bw * 0.5, by - 7.5, bw, 15, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(label, bx, by + 0.5);
+      ctx.restore();
+    }
 
     // Floating cyan ⇄ indicator above hero whenever Left/Right controls are inverted!
     if (p.controlsReversed && p.alive && !p.won) {

@@ -198,6 +198,7 @@ export type DeathCause =
   | 'dart'
   | 'crush'
   | 'fake_exit'
+  | 'shrink_ring'
   | 'pit'
   | 'void';
 
@@ -217,48 +218,90 @@ export interface ShiftWaypoint {
   pauseTicks?: number;
 }
 
+export interface CloakHiddenBehavior {
+  type: 'runaway';
+  triggerDistPx?: number;
+  dir?: 1 | -1;
+  distCols?: number;
+  targetCol?: number;
+  targetRow?: number;
+}
+
+export interface CloakHiddenTrap {
+  type: 'drop_floor';
+  afterEventId: string;
+  delayTicks: number;
+  label?: string;
+}
+
+export interface CloakTileDef {
+  id: string;
+  col: number;
+  row: number;
+  order?: number;
+  activateOnEventId?: string;
+  variant?: 'normal' | 'runaway';
+  runawayDir?: 1 | -1;
+  runawayDistCols?: number;
+  runawayTargetCol?: number;
+  runawayTargetRow?: number;
+  hiddenBehavior?: CloakHiddenBehavior;
+  hiddenTrap?: CloakHiddenTrap;
+}
+
 export type RoomEventAction =
   | {
-      type: 'shift_rect';
-      col: number;
-      row: number;
-      w: number;
-      h: number;
-      dxCols: number;
-      dyRows?: number;
-      durationTicks: number;
-      easing?: ShiftEasing;
-      waypoints?: readonly ShiftWaypoint[];
-      loop?: ShiftLoopMode;
-      crushPlayer?: boolean;
-      label?: string;
-    }
+    type: 'shift_rect';
+    col: number;
+    row: number;
+    w: number;
+    h: number;
+    dxCols: number;
+    dyRows?: number;
+    durationTicks: number;
+    easing?: ShiftEasing;
+    waypoints?: readonly ShiftWaypoint[];
+    loop?: ShiftLoopMode;
+    crushPlayer?: boolean;
+    label?: string;
+  }
   | {
-      type: 'spawn_tiles';
-      cells: ReadonlyArray<{ col: number; row: number; tile: TileType }>;
-      label?: string;
-    }
+    type: 'spawn_tiles';
+    cells: ReadonlyArray<{ col: number; row: number; tile: TileType }>;
+    label?: string;
+  }
   | {
-      type: 'erase_tiles';
-      cells: ReadonlyArray<{ col: number; row: number }>;
-      label?: string;
-    }
+    type: 'erase_tiles';
+    cells: ReadonlyArray<{ col: number; row: number }>;
+    label?: string;
+  }
   | {
-      type: 'mod_physics';
-      jumpScale?: number;
-      speedScale?: number;
-      reverseControls?: boolean;
-      durationTicks?: number;
-      label?: string;
-    }
+    type: 'mod_physics';
+    jumpScale?: number;
+    speedScale?: number;
+    reverseControls?: boolean;
+    durationTicks?: number;
+    label?: string;
+  }
   | {
-      type: 'teleport_exit';
-      fromCol: number;
-      fromRow: number;
-      toCol: number;
-      toRow: number;
-      label?: string;
-    };
+    type: 'teleport_exit';
+    fromCol: number;
+    fromRow: number;
+    toCol: number;
+    toRow: number;
+    label?: string;
+  }
+  | {
+    type: 'spawn_shrink_ring';
+    centerCol: number;
+    centerRow: number;
+    startRadiusPx: number;
+    durationTicks: number;
+    spikeDepthPx?: number;
+    killDelayTicks?: number;
+    rebound?: boolean;
+    label?: string;
+  };
 
 export interface RoomEvent {
   id: string;
@@ -275,6 +318,7 @@ export interface RoomData {
   rows?: number; // Default GRID_ROWS (9)
   tiles: TileType[]; // length (cols ?? GRID_COLS) * (rows ?? GRID_ROWS)
   events?: readonly RoomEvent[]; // Optional Evil Director morphing-room events
+  cloaks?: readonly CloakTileDef[]; // Optional translucent Cloak / Runaway Cloak tiles
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -354,4 +398,9 @@ export type SimEvent =
   | { type: 'dart_fire'; x: number; y: number; dir: 1 | -1 }
   | { type: 'controls_flip'; x: number; y: number; reversed: boolean }
   | { type: 'director_shift'; x: number; y: number; label?: string }
-  | { type: 'physics_mod'; x: number; y: number; label: string };
+  | { type: 'physics_mod'; x: number; y: number; label: string }
+  | { type: 'ring_spawn'; cx: number; cy: number; startRadius: number; label?: string }
+  | { type: 'ring_tick'; cx: number; cy: number; urgency: number }
+  | { type: 'ring_phase'; x: number; y: number }
+  | { type: 'ring_dissolve'; cx: number; cy: number }
+  | { type: 'cloak_runaway'; fromX: number; fromY: number; toX: number; toY: number };

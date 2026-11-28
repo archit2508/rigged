@@ -29,6 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
+import { SHRINK_RING_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -479,14 +480,19 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      const targetIdx = this.getBootcampRooms().findIndex(
-        (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
-      );
-      if (targetIdx >= 0 && !this.isRoomLocked(this.getBootcampRooms()[targetIdx])) {
+      if (urlLevelId.toLowerCase() === 'showcase-ring') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.startBootcampRoom(targetIdx);
+        this.playShowcaseRing();
       } else {
-        this.openSplash();
+        const targetIdx = this.getBootcampRooms().findIndex(
+          (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
+        );
+        if (targetIdx >= 0 && !this.isRoomLocked(this.getBootcampRooms()[targetIdx])) {
+          getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
+          this.startBootcampRoom(targetIdx);
+        } else {
+          this.openSplash();
+        }
       }
     } else {
       this.openSplash();
@@ -2898,6 +2904,11 @@ export class RiggedApp {
   /** Convenience console alias: `__RIGGED_APP__.unlockAllLevels()` */
   unlockAllLevels(): void {
     this.setUnlockAll(true);
+  }
+
+  /** Playtest the 24x9 Shrink Ring + Cloak / Runaway Cloak showcase stage */
+  playShowcaseRing(): void {
+    this.startPlayRoom(SHRINK_RING_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5633,6 +5644,24 @@ export class RiggedApp {
         case 'physics_mod':
           soundEngine.playGravityFlip(true);
           bridge.haptic('light');
+          break;
+        case 'ring_spawn':
+          soundEngine.playRingSpawn();
+          bridge.haptic('medium');
+          break;
+        case 'ring_tick':
+          soundEngine.playRingTick(ev.urgency);
+          break;
+        case 'ring_phase':
+          soundEngine.playRingPhase();
+          bridge.haptic('light');
+          break;
+        case 'ring_dissolve':
+          soundEngine.playRingDissolve();
+          break;
+        case 'cloak_runaway':
+          soundEngine.playDoorScurry();
+          bridge.haptic('medium');
           break;
       }
     }
