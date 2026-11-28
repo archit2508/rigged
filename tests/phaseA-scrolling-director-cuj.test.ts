@@ -18,6 +18,7 @@ import {
   buildTetherVariant,
   getScissorsSettledTensionRatio,
 } from '../src/engine/traps/bungeeTetherTrap.ts';
+import { cycleBumperThrowDir } from '../src/engine/traps/hyperBumperTrap.ts';
 import { decodeRoomPayload, encodeRoomPayload } from '../src/levels/codec.ts';
 
 function makeWideRoom(id: string, rows: readonly string[], events?: RoomData['events']): RoomData {
@@ -1073,6 +1074,38 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     }
     assert.ok(flashedVisible, 'Touching bumper must flash it at a glance');
     assert.ok(hidAgain, 'Bumper must hide again after its quick glance expires');
+
+    // 2c. Builder-ready 8-way throwDir: launches cleanly along configured compass direction & cycles clockwise
+    assert.equal(cycleBumperThrowDir('up'), 'up-right');
+    assert.equal(cycleBumperThrowDir('up-left'), 'up');
+    const dirRoom: RoomData = {
+      id: 'test-bumper-dir',
+      name: 'Dir Bumper',
+      cols: 14,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S..........E#',
+        '##############',
+        '##############',
+      ]),
+      bumpers: [{ id: 'dir-b1', col: 4, row: 6, throwDir: 'up-left', launchSpeed: 680 }],
+    };
+    const dirSim = new Simulation(dirRoom);
+    let launchedUpLeft = false;
+    for (let t = 0; t < 80; t++) {
+      for (const ev of dirSim.step(INPUT_RIGHT)) {
+        if (ev.type === 'pinball_bump' && dirSim.player.vx < -400 && dirSim.player.vy < -400) {
+          launchedUpLeft = true;
+        }
+      }
+    }
+    assert.ok(launchedUpLeft, 'Bumper with throwDir="up-left" must launch player cleanly up-left');
 
     // 3. Full 60Hz deterministic clear of 26x9 PINBALL_SHOWCASE_ROOM (hop over Bumper #1, Checkpoint, hop pits & vault doorstep into Exit)
     const simWin = new Simulation(PINBALL_SHOWCASE_ROOM);

@@ -1,11 +1,56 @@
-import { TILE_SIZE, type HyperBumperDef, type SimEvent } from '../types.ts';
+import {
+  TILE_SIZE,
+  type BumperThrowDir,
+  type HyperBumperDef,
+  type SimEvent,
+} from '../types.ts';
 
 // ============================================================================
 // PINBALL CORNER BUMPER (HYPER_BUMPER)
 // - 100% deterministic 60Hz arcade ricochet physics
-// - Supports aimed comedy chains (aimTarget), fixed-angle launchers, radial bumpers,
-//   and 100% disguised solid-brick doorstep bumpers ("BONUS ROUND!! +500")
+// - Builder-ready 8-way `throwDir` (with clockwise rotation helper + preview vector)
+// - Also supports exact `aimTarget` bank-shots, custom `aimAngleDeg`, and radial bounce
 // ============================================================================
+
+export const BUMPER_THROW_DIRS: readonly BumperThrowDir[] = [
+  'up',
+  'up-right',
+  'right',
+  'down-right',
+  'down',
+  'down-left',
+  'left',
+  'up-left',
+] as const;
+
+const INV_SQRT2 = Math.SQRT1_2;
+
+export function getBumperThrowVector(dir: BumperThrowDir): { ux: number; uy: number } {
+  switch (dir) {
+    case 'up':
+      return { ux: 0, uy: -1 };
+    case 'up-right':
+      return { ux: INV_SQRT2, uy: -INV_SQRT2 };
+    case 'right':
+      return { ux: 1, uy: 0 };
+    case 'down-right':
+      return { ux: INV_SQRT2, uy: INV_SQRT2 };
+    case 'down':
+      return { ux: 0, uy: 1 };
+    case 'down-left':
+      return { ux: -INV_SQRT2, uy: INV_SQRT2 };
+    case 'left':
+      return { ux: -1, uy: 0 };
+    case 'up-left':
+      return { ux: -INV_SQRT2, uy: -INV_SQRT2 };
+  }
+}
+
+/** Rotates a bumper's launch direction clockwise (for 1-tap Builder rotation). */
+export function cycleBumperThrowDir(current: BumperThrowDir = 'up-left'): BumperThrowDir {
+  const idx = BUMPER_THROW_DIRS.indexOf(current);
+  return BUMPER_THROW_DIRS[(idx + 1) % BUMPER_THROW_DIRS.length];
+}
 
 export interface HyperBumperState {
   id: string;
@@ -13,6 +58,7 @@ export interface HyperBumperState {
   row: number;
   x: number; // World center X
   y: number; // World center Y
+  throwDir?: BumperThrowDir;
   radiusPx: number;
   launchSpeed: number;
   disguised: boolean;
@@ -61,6 +107,7 @@ export function createHyperBumperStates(defs?: readonly HyperBumperDef[]): Hyper
     row: d.row,
     x: d.col * TILE_SIZE + TILE_SIZE * 0.5,
     y: d.row * TILE_SIZE + TILE_SIZE * 0.5,
+    throwDir: d.throwDir,
     radiusPx: d.radiusPx ?? 24,
     launchSpeed: d.launchSpeed ?? 740,
     disguised: d.disguised !== false, // Hidden by default — flashes at a glance on hit, then hides again!
@@ -152,6 +199,10 @@ export function stepHyperBumpers(params: {
         ux = adx / adist;
         uy = ady / adist;
       }
+    } else if (b.throwDir) {
+      const vec = getBumperThrowVector(b.throwDir);
+      ux = vec.ux;
+      uy = vec.uy;
     } else if (b.aimAngleDeg !== undefined) {
       const rad = (b.aimAngleDeg * Math.PI) / 180;
       ux = Math.cos(rad);

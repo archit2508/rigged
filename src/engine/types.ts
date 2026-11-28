@@ -274,16 +274,27 @@ export interface TetherScissorsDef {
   shortenPx?: number; // Default 72
 }
 
+export type BumperThrowDir =
+  | 'up'
+  | 'up-right'
+  | 'right'
+  | 'down-right'
+  | 'down'
+  | 'down-left'
+  | 'left'
+  | 'up-left';
+
 export interface HyperBumperDef {
   id: string;
   col: number;
   row: number;
+  throwDir?: BumperThrowDir; // Builder-ready 8-way launch direction (tap-to-rotate in future Builder!)
   radiusPx?: number; // Default 24
   launchSpeed?: number; // Default 740
-  disguised?: boolean; // Renders as 100% normal solid brick until stepped on!
+  disguised?: boolean; // Default true (hidden until hit, flashes at a glance)
   smugFace?: boolean;
-  aimTarget?: { col: number; row: number }; // Aimed comedy bank-shot target cell
-  aimAngleDeg?: number; // Fixed launch angle in degrees (0=right, -90=up)
+  aimTarget?: { col: number; row: number }; // Optional exact cell bank-shot override for campaign chains
+  aimAngleDeg?: number; // Optional custom launch angle in degrees (0=right, -90=up)
 }
 
 export type RoomEventAction =
