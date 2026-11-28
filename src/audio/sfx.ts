@@ -347,6 +347,14 @@ export class SoundEngine {
     this.playNoise(0.07, 900, 0.12, 0);
   }
 
+  playPinballBump(combo = 1): void {
+    // Classic arcade pinball solenoid thump (180Hz -> 60Hz) + rising metallic bell chime!
+    const bellHz = 880 * Math.pow(1.18, Math.min(5, Math.max(0, combo - 1)));
+    this.playTone('sine', 180, 60, 0.06, 0.24, 0);
+    this.playTone('triangle', bellHz, bellHz * 1.03, 0.16, 0.18, 0.005);
+    this.playTone('sine', bellHz * 2, bellHz * 1.98, 0.14, 0.1, 0.01);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

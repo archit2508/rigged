@@ -42,9 +42,17 @@ import {
   type TetherScissorsState,
 } from './traps/bungeeTetherTrap.ts';
 
+import {
+  createHyperBumperStates,
+  stepHyperBumpers,
+  type HyperBumperState,
+  type PinballTrailDot,
+} from './traps/hyperBumperTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
+export type { HyperBumperState, PinballTrailDot } from './traps/hyperBumperTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -113,6 +121,9 @@ export interface PlayerState {
   isCloaked: boolean;
   cloakGraceTicks: number;
   smugTicks: number;
+  pinballCombo: number;
+  pinballFloatTicks: number;
+  pinballTrail: PinballTrailDot[];
   alive: boolean;
   won: boolean;
   deathCause?: DeathCause;
@@ -448,6 +459,7 @@ export class Simulation {
   shrinkRings: ShrinkRingState[] = [];
   tetherAnchors: TetherAnchorState[] = [];
   tetherScissors: TetherScissorsState[] = [];
+  hyperBumpers: HyperBumperState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -539,6 +551,9 @@ export class Simulation {
       isCloaked: false,
       cloakGraceTicks: 0,
       smugTicks: 0,
+      pinballCombo: 0,
+      pinballFloatTicks: 0,
+      pinballTrail: [],
       alive: true,
       won: false,
     };
@@ -562,6 +577,7 @@ export class Simulation {
     this.shrinkRings = [];
     this.tetherAnchors = createTetherAnchorStates(this.room.tethers);
     this.tetherScissors = createTetherScissorsStates(this.room.scissors);
+    this.hyperBumpers = createHyperBumperStates(this.room.bumpers);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -831,6 +847,9 @@ export class Simulation {
     if (movingAgainstGravity) {
       grav = !jumpHeld && p.springLaunchTicks === 0 ? RELEASE_GRAVITY : RISE_GRAVITY;
     }
+    if (p.pinballFloatTicks > 0) {
+      grav *= 0.35; // Crisp arcade low-gravity pinball float trajectory!
+    }
     p.vy += grav * p.gravityDir * FIXED_DT;
     if (p.gravityDir === 1 && p.vy > MAX_FALL_SPEED) p.vy = MAX_FALL_SPEED;
     if (p.gravityDir === -1 && p.vy < -MAX_FALL_SPEED) p.vy = -MAX_FALL_SPEED;
@@ -871,6 +890,11 @@ export class Simulation {
       scissors: this.tetherScissors,
       p,
       tick: this.tick,
+      events,
+    });
+    stepHyperBumpers({
+      bumpers: this.hyperBumpers,
+      p,
       events,
     });
 

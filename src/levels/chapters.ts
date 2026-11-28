@@ -2,6 +2,7 @@ import {
   GRID_ROWS,
   Tile,
   type CloakTileDef,
+  type HyperBumperDef,
   type RoomData,
   type RoomEvent,
   type TetherAnchorDef,
@@ -9,7 +10,6 @@ import {
 } from '../engine/types.ts';
 import type { LevelPack } from '../services/types.ts';
 import { BOOTCAMP_ROOMS, parseAsciiRoom } from './bootcamp.ts';
-import { buildTetherVariant } from '../engine/traps/bungeeTetherTrap.ts';
 
 function makeLevel(
   id: string,
@@ -21,6 +21,7 @@ function makeLevel(
     cloaks?: readonly CloakTileDef[];
     tethers?: readonly TetherAnchorDef[];
     scissors?: readonly TetherScissorsDef[];
+    bumpers?: readonly HyperBumperDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -36,46 +37,22 @@ function makeLevel(
     cloaks: extra?.cloaks,
     tethers: extra?.tethers,
     scissors: extra?.scissors,
+    bumpers: extra?.bumpers,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
-const SHOWCASE_TETHER_BEAT1 = buildTetherVariant('mid_air_yoink', {
-  id: 'tether-beat1',
-  anchorCol: 3,
-  anchorRow: 6,
-  attachTriggerCol: 5.8, // Surprise mid-air grab over pit 1!
-  maxLenPx: 196, // Ends mid-pit (~col 7.58) — physically impossible to cross tethered -> guaranteed "WHAT?!" YOINK!!
-  cutCol: 2,
-  cutRow: 4, // Behind anchor on takeoff side — zero chance of accidental snip on Jump #1!
-  pullAccel: 540,
-  snapSpeed: 660,
-});
-
-const SHOWCASE_TETHER_BEAT2 = buildTetherVariant('runaway_bolt', {
-  id: 'tether-beat2',
-  anchorCol: 14,
-  anchorRow: 6,
-  attachTriggerCol: 17.5, // Surprise mid-air grab over pit 2!
-  maxLenPx: 462, // Extreme razor-edge leash (~20% jump window) after bolt runs -2 tiles to 12.5!
-  cutCol: 22,
-  cutRow: 4,
-  pullAccel: 560,
-  snapSpeed: 660,
-  runawayTriggerCol: 19.3,
-  runawayDxCols: -2,
-  runawayDurationTicks: 14,
-});
-
 /**
- * Dedicated 26x9 playtest showcase stage for Bungee Tether + Runaway Anchor + Scissors (✂ CUT).
- * Accessible via `?level=showcase-tether` or `window.__RIGGED_APP__.playShowcaseTether()`.
+ * Dedicated 26x9 playtest showcase stage for Pinball Corner Bumper (HYPER_BUMPER).
+ * Beat 1: 3-Bumper Sniper Comedy Chain (COMBO x3!!) into one isolated spike at (10,7).
+ * Beat 2: Disguised Doorstep Bumper at (22,7) ("BONUS ROUND!! +500") sniping back onto (14,7) spike!
+ * Accessible via `?level=showcase-pinball` or `window.__RIGGED_APP__.playShowcasePinball()`.
  */
-export const TETHER_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-tether',
-  'TETHER SHOWCASE',
-  'Stay on the leash.',
+export const PINBALL_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-pinball',
+  'PINBALL SHOWCASE',
+  'Watch your step.',
   [
     '##########################',
     '#........................#',
@@ -83,13 +60,67 @@ export const TETHER_SHOWCASE_ROOM: RoomData = makeLevel(
     '#........................#',
     '#........................#',
     '#........................#',
-    '#S.........C...........E.#',
-    '######...########...######',
-    '######^^^########^^^######',
+    '#S...........C.........E.#',
+    '##########^###^#.###.#####',
+    '##########################',
   ],
   {
-    tethers: [SHOWCASE_TETHER_BEAT1.tether, SHOWCASE_TETHER_BEAT2.tether],
-    scissors: [...SHOWCASE_TETHER_BEAT1.scissors, ...SHOWCASE_TETHER_BEAT2.scissors],
+    bumpers: [
+      // Beat 1: 3-Bumper Sniper Comedy Chain -> (5,6) -> (7,2) -> (11,3) -> single spike at (10,7)!
+      {
+        id: 'pb-b1-1',
+        col: 5,
+        row: 6,
+        radiusPx: 20,
+        launchSpeed: 740,
+        aimTarget: { col: 7, row: 2 },
+      },
+      {
+        id: 'pb-b1-2',
+        col: 7,
+        row: 2,
+        radiusPx: 24,
+        launchSpeed: 740,
+        aimTarget: { col: 11, row: 3 },
+      },
+      {
+        id: 'pb-b1-3',
+        col: 11,
+        row: 3,
+        radiusPx: 24,
+        launchSpeed: 740,
+        aimTarget: { col: 10, row: 7 },
+        smugFace: true,
+      },
+      // Beat 2: 2 visible floor bumpers in shallow pits at (16,7) and (20,7) -> smugly hop over them!
+      {
+        id: 'pb-b2-pit1',
+        col: 16,
+        row: 7,
+        radiusPx: 22,
+        launchSpeed: 420,
+        aimTarget: { col: 14, row: 5 },
+      },
+      {
+        id: 'pb-b2-pit2',
+        col: 20,
+        row: 7,
+        radiusPx: 22,
+        launchSpeed: 740,
+        aimTarget: { col: 16, row: 5 },
+      },
+      // Disguised Doorstep Bumper at (22,7) — looks 100% like a normal brick right before Exit (23,6)!
+      {
+        id: 'pb-b2-doorstep',
+        col: 22,
+        row: 7,
+        radiusPx: 24,
+        launchSpeed: 840,
+        disguised: true,
+        smugFace: true,
+        aimTarget: { col: 16, row: 5 },
+      },
+    ],
   },
 );
 

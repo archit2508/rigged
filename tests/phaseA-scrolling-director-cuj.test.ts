@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, TETHER_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, PINBALL_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -775,7 +775,53 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     assert.equal(simWin.status, 'won', `Showcase stage must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`);
   });
 
-  it('Bungee Tether snaps player at max stretch (YOINK!!), supports Dull Scissors betrayal, Runaway Anchor, and full 26x9 Showcase clear', () => {
+  it('Bungee Tether snaps player at max stretch (YOINK!!), supports Dull Scissors betrayal, Runaway Anchor, and full 26x9 clear', () => {
+    // Inline 26x9 Bungee Tether test room (keeps chapters.ts clean while testing all 4 variants at 60Hz)
+    const b1 = buildTetherVariant('mid_air_yoink', {
+      id: 'tether-beat1',
+      anchorCol: 3,
+      anchorRow: 6,
+      attachTriggerCol: 5.8,
+      maxLenPx: 196,
+      cutCol: 2,
+      cutRow: 4,
+      pullAccel: 540,
+      snapSpeed: 660,
+    });
+    const b2 = buildTetherVariant('runaway_bolt', {
+      id: 'tether-beat2',
+      anchorCol: 14,
+      anchorRow: 6,
+      attachTriggerCol: 17.5,
+      maxLenPx: 462,
+      cutCol: 22,
+      cutRow: 4,
+      pullAccel: 560,
+      snapSpeed: 660,
+      runawayTriggerCol: 19.3,
+      runawayDxCols: -2,
+      runawayDurationTicks: 14,
+    });
+    const TETHER_SHOWCASE_ROOM: RoomData = {
+      id: 'test-tether-inline',
+      name: 'TETHER TEST',
+      cols: 26,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##########################',
+        '#........................#',
+        '#........................#',
+        '#........................#',
+        '#........................#',
+        '#........................#',
+        '#S.........C...........E.#',
+        '######...########...######',
+        '######^^^########^^^######',
+      ]),
+      tethers: [b1.tether, b2.tether],
+      scissors: [...b1.scissors, ...b2.scissors],
+    };
+
     // 0. Reachability Invariant: every non-dull ✂ CUT must remain reachable even AFTER a Runaway Anchor settles!
     for (const sc of TETHER_SHOWCASE_ROOM.scissors ?? []) {
       if (sc.isDull) continue;
@@ -931,50 +977,123 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     const simWin = new Simulation(TETHER_SHOWCASE_ROOM);
     let snips = 0;
     let reachedCp = false;
-      let baitedBeat1 = false;
-      for (let t = 0; t < 560 && simWin.status === 'playing'; t++) {
-        const px = simWin.player.x / TILE_SIZE;
-        let mask = INPUT_RIGHT;
-          if (snips === 0) {
-            if (!baitedBeat1) {
-              if (simWin.tetherAnchors[0].attached) {
-                baitedBeat1 = true;
-                mask = INPUT_LEFT;
-              } else {
-                mask = INPUT_RIGHT;
-              }
-            } else {
-              // Run back left toward (2,4) ✂ CUT and jump up to snip it!
-              mask = px > 2.4 ? INPUT_LEFT : 0;
-              if (px <= 3.1 && px >= 1.7 && !(simWin.player.onGround && simWin.player.prevJumpHeld)) {
-                mask |= INPUT_JUMP;
-              }
-            }
-          } else if (px >= 5.5 && px <= 7.8) {
-            // Now free from Beat 1 tether — jump cleanly across pit 1 to Checkpoint!
-            mask |= INPUT_JUMP;
-          } else if (px >= 16.9 && px <= 19.2) {
-            // Beat 2: edge jump over pit 2 -> mid-air grab -> Runaway Bolt triggers
-            mask |= INPUT_JUMP;
-          } else if (snips === 1 && px >= 20.9 && px <= 22.2 && !(simWin.player.onGround && simWin.player.prevJumpHeld)) {
-            // Razor-edge jump up to far ✂ CUT at (22,4)
-            mask |= INPUT_JUMP;
+    let baitedBeat1 = false;
+    for (let t = 0; t < 560 && simWin.status === 'playing'; t++) {
+      const px = simWin.player.x / TILE_SIZE;
+      let mask = INPUT_RIGHT;
+      if (snips === 0) {
+        if (!baitedBeat1) {
+          if (simWin.tetherAnchors[0].attached) {
+            baitedBeat1 = true;
+            mask = INPUT_LEFT;
+          } else {
+            mask = INPUT_RIGHT;
           }
-          for (const ev of simWin.step(mask)) {
-            if (ev.type === 'tether_snip') snips++;
-            if (ev.type === 'checkpoint') reachedCp = true;
+        } else {
+          // Run back left toward (2,4) ✂ CUT and jump up to snip it!
+          mask = px > 2.4 ? INPUT_LEFT : 0;
+          if (px <= 3.1 && px >= 1.7 && !(simWin.player.onGround && simWin.player.prevJumpHeld)) {
+            mask |= INPUT_JUMP;
           }
         }
-        assert.ok(reachedCp, 'Tether showcase clear run must reach Checkpoint at (11,6)');
-        assert.equal(snips, 2, `Should cleanly snip both tethers (got ${snips})`);
-        assert.ok(
-          simWin.tetherAnchors[0].severed && simWin.tetherAnchors[0].severedTicks > 0,
-          'Snipped anchor must enter sad severed state with severedTicks > 0',
-        );
-        assert.equal(
-          simWin.status,
-          'won',
-          `TETHER_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`,
-        );
-      });
+      } else if (px >= 5.5 && px <= 7.8) {
+        // Now free from Beat 1 tether — jump cleanly across pit 1 to Checkpoint!
+        mask |= INPUT_JUMP;
+      } else if (px >= 16.9 && px <= 19.2) {
+        // Beat 2: edge jump over pit 2 -> mid-air grab -> Runaway Bolt triggers
+        mask |= INPUT_JUMP;
+      } else if (snips === 1 && px >= 20.9 && px <= 22.2 && !(simWin.player.onGround && simWin.player.prevJumpHeld)) {
+        // Razor-edge jump up to far ✂ CUT at (22,4)
+        mask |= INPUT_JUMP;
+      }
+      for (const ev of simWin.step(mask)) {
+        if (ev.type === 'tether_snip') snips++;
+        if (ev.type === 'checkpoint') reachedCp = true;
+      }
+    }
+    assert.ok(reachedCp, 'Tether showcase clear run must reach Checkpoint at (11,6)');
+    assert.equal(snips, 2, `Should cleanly snip both tethers (got ${snips})`);
+    assert.ok(
+      simWin.tetherAnchors[0].severed && simWin.tetherAnchors[0].severedTicks > 0,
+      'Snipped anchor must enter sad severed state with severedTicks > 0',
+    );
+    assert.equal(
+      simWin.status,
+      'won',
+      `TETHER_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`,
+    );
+  });
+
+  it('Pinball Corner Bumper (HYPER_BUMPER) executes 3-bumper sniper chain, Disguised Doorstep reveal, and full 26x9 Showcase clear', () => {
+    // 1. Beat 1: Walking into Bumper #1 at (5,6) triggers 3-bumper COMBO x3!! sniper chain into single spike at (10,7)
+    const simChain = new Simulation(PINBALL_SHOWCASE_ROOM);
+    let maxCombo = 0;
+    let totalPoints = 0;
+    for (let t = 0; t < 150 && simChain.status === 'playing'; t++) {
+      for (const ev of simChain.step(INPUT_RIGHT)) {
+        if (ev.type === 'pinball_bump') {
+          maxCombo = Math.max(maxCombo, ev.combo);
+          totalPoints += ev.points;
+        }
+      }
+    }
+    assert.equal(maxCombo, 3, `Beat 1 chain must hit 3 consecutive bumpers (got x${maxCombo})`);
+    assert.equal(totalPoints, 850, `Combo points should sum 100+250+500=850 (got ${totalPoints})`);
+    assert.equal(simChain.status, 'dead', 'Beat 1 3-bumper sniper chain must laser-snipe hero onto (10,7) spike');
+
+    // 2. Beat 2: Disguised Doorstep Bumper at (22,7) stays hidden until stepped on, then reveals & chains into (14,7) spike!
+    const simDoor = new Simulation(PINBALL_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 13, row: 6 },
+    });
+    const doorstep = simDoor.hyperBumpers.find((b) => b.id === 'pb-b2-doorstep');
+    assert.ok(doorstep && doorstep.disguised && !doorstep.revealed, 'Doorstep bumper must start 100% disguised');
+    let sawReveal = false;
+    for (let t = 0; t < 180 && simDoor.status === 'playing'; t++) {
+      const px = simDoor.player.x / TILE_SIZE;
+      const mask = INPUT_RIGHT | ((px >= 13.5 && px <= 15.2) || (px >= 19.2 && px <= 20.8) ? INPUT_JUMP : 0);
+      for (const ev of simDoor.step(mask)) {
+        if (ev.type === 'pinball_bump' && ev.disguisedReveal) {
+          sawReveal = true;
+        }
+      }
+    }
+    assert.ok(sawReveal, 'Stepping on (22,7) must briefly flash Disguised Doorstep Bumper with disguisedReveal=true');
+    assert.equal(simDoor.status, 'dead', 'Disguised Doorstep Bumper must chain hero back into (14,7) spike');
+
+    // 2b. Quick-glance stealth: after glanceTicks expires, bumper hides again instead of staying permanently exposed!
+    const glanceSim = new Simulation(PINBALL_SHOWCASE_ROOM);
+    const b1 = glanceSim.hyperBumpers[0];
+    assert.equal(b1.revealed, false, 'Bumpers must start hidden so player gets a surprise BUMP!!');
+    let flashedVisible = false;
+    let hidAgain = false;
+    for (let t = 0; t < 80; t++) {
+      glanceSim.step(INPUT_RIGHT);
+      if (b1.revealed && b1.glanceTicks > 0) flashedVisible = true;
+      if (flashedVisible && !b1.revealed && b1.glanceTicks === 0) hidAgain = true;
+    }
+    assert.ok(flashedVisible, 'Touching bumper must flash it at a glance');
+    assert.ok(hidAgain, 'Bumper must hide again after its quick glance expires');
+
+    // 3. Full 60Hz deterministic clear of 26x9 PINBALL_SHOWCASE_ROOM (hop over Bumper #1, Checkpoint, hop pits & vault doorstep into Exit)
+    const simWin = new Simulation(PINBALL_SHOWCASE_ROOM);
+    let reachedCp = false;
+    for (let t = 0; t < 360 && simWin.status === 'playing'; t++) {
+      const px = simWin.player.x / TILE_SIZE;
+      const jump =
+        (px >= 3.6 && px <= 5.8) ||
+        (px >= 9.2 && px <= 10.6) ||
+        (px >= 13.5 && px <= 15.2) ||
+        (px >= 17.8 && px <= 19.6) ||
+        (px >= 20.9 && px <= 22.8 && !(simWin.player.onGround && simWin.player.prevJumpHeld));
+      for (const ev of simWin.step(INPUT_RIGHT | (jump ? INPUT_JUMP : 0))) {
+        if (ev.type === 'checkpoint') reachedCp = true;
+      }
+    }
+    assert.ok(reachedCp, 'Pinball showcase clear run must reach Checkpoint at (13,6)');
+    assert.equal(
+      simWin.status,
+      'won',
+      `PINBALL_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`,
+    );
+  });
 });

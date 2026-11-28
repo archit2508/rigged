@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { TETHER_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { PINBALL_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-tether') {
+      if (urlLevelId.toLowerCase() === 'showcase-pinball') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseTether();
+        this.playShowcasePinball();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 26x9 Bungee Tether + Runaway Anchor + Scissors showcase stage */
-  playShowcaseTether(): void {
-    this.startPlayRoom(TETHER_SHOWCASE_ROOM, true);
+  /** Playtest the 26x9 Pinball Corner Bumper (HYPER_BUMPER) showcase stage */
+  playShowcasePinball(): void {
+    this.startPlayRoom(PINBALL_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5686,6 +5686,11 @@ export class RiggedApp {
         case 'tether_dull':
           soundEngine.playScissorsDull();
           bridge.haptic('heavy');
+          break;
+        case 'pinball_bump':
+          soundEngine.playPinballBump(ev.combo);
+          bridge.haptic('heavy');
+          this.hitStopCountdown = Math.max(this.hitStopCountdown, 2);
           break;
       }
     }

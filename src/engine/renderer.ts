@@ -25,6 +25,7 @@ import {
   type FakeExitState,
   type GhostFloorState,
   type GravityFlipState,
+  type HyperBumperState,
   type MovingChunkState,
   type PlayerState,
   type PopWallState,
@@ -563,6 +564,21 @@ export class GameRenderer {
             this.addPop(ev.x, ev.y - 24, 'DULL!!', '#dc2626');
           }
           break;
+        case 'pinball_bump': {
+          this.addShake(0.55);
+          this.spawnBurst(ev.x, ev.y, 14, '#e11d90', 220, 22, 180);
+          this.spawnBurst(ev.x, ev.y, 10, '#facc15', 180, 18, 120);
+          if (!silentPops) {
+            const label =
+              ev.combo >= 3
+                ? `BUMP!! x${ev.combo}!!`
+                : ev.combo === 2
+                  ?'BUMP!! x2!'
+                  : 'BUMP!!';
+            this.addPop(ev.x, ev.y - 26, label, '#e11d90');
+          }
+          break;
+        }
       }
     }
   }
@@ -1010,6 +1026,12 @@ export class GameRenderer {
     }
     for (const sc of activeSim.tetherScissors) {
       this.drawTetherScissors(ctx, sc, opts.frameTime);
+    }
+    for (const hb of activeSim.hyperBumpers) {
+      this.drawHyperBumper(ctx, hb, opts.frameTime);
+    }
+    if (opts.mode === 'play' && activeSim.player.pinballTrail.length > 0) {
+      this.drawPinballTrail(ctx, activeSim.player);
     }
     const livePlayerCx =
       activeSim.player.prevX +
@@ -2417,6 +2439,179 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawPinballTrail(ctx: CanvasRenderingContext2D, p: PlayerState): void {
+    const trail = p.pinballTrail;
+    if (trail.length === 0) return;
+    ctx.save();
+    for (let i = 0; i < trail.length; i++) {
+      const dot = trail[i];
+      const frac = Math.max(0, Math.min(1, dot.life / 14));
+      const r = 2.5 + frac * 4.5;
+      ctx.globalAlpha = frac * 0.85;
+      ctx.fillStyle = i % 2 === 0 ? '#e11d90' : '#facc15';
+      ctx.beginPath();
+      ctx.arc(dot.x, dot.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      if (i > 0) {
+        const prev = trail[i - 1];
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(225, 29, 144, 0.55)' : 'rgba(250, 204, 21, 0.55)';
+        ctx.lineWidth = 2 * frac;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(prev.x, prev.y);
+        ctx.lineTo(dot.x, dot.y);
+        ctx.stroke();
+      }
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  private drawHyperBumper(
+    ctx: CanvasRenderingContext2D,
+    hb: HyperBumperState,
+    time: number,
+  ): void {
+    // Hidden stealth bumpers only flash at a quick glance when hit, then vanish again!
+    if (hb.disguised && hb.glanceTicks <= 0) return;
+
+    const bx = hb.x;
+    const by = hb.y;
+    const pulseT = hb.pulseTicks > 0 ? hb.pulseTicks / 18 : 0;
+    const scale = 1 + Math.sin(pulseT * Math.PI) * 0.28;
+    const r = hb.radiusPx;
+    const glanceAlpha = hb.disguised ? Math.min(1, hb.glanceTicks / 6) : 1;
+
+    ctx.save();
+    ctx.globalAlpha = glanceAlpha;
+
+    // 2 expanding neon concentric shockwave rings + comic starburst spikes on hit!
+    if (hb.pulseTicks > 0) {
+      const expand = 1 - pulseT; // 0 -> 1
+      for (let ring = 0; ring < 2; ring++) {
+        const ringProg = Math.min(1, expand * (1 + ring * 0.45));
+        const ringR = r + ringProg * (26 + ring * 14);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, (1 - ringProg) * 0.85);
+        ctx.strokeStyle = ring === 0 ? '#e11d90' : '#facc15';
+        ctx.lineWidth = 3.2 - ring * 0.8;
+        ctx.beginPath();
+        ctx.arc(bx, by, ringR, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Comic starburst spikes
+      ctx.save();
+      ctx.globalAlpha = pulseT * 0.9;
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      const spikeCount = 8;
+      for (let i = 0; i < spikeCount; i++) {
+        const ang = (i / spikeCount) * Math.PI * 2 + expand * 0.4;
+        const inner = r * 1.15;
+        const outer = r * 1.45 + expand * 14;
+        ctx.beginPath();
+        ctx.moveTo(bx + Math.cos(ang) * inner, by + Math.sin(ang) * inner);
+        ctx.lineTo(bx + Math.cos(ang) * outer, by + Math.sin(ang) * outer);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    ctx.translate(bx, by);
+    ctx.scale(scale, scale);
+
+    // Subtle arcade neon outer halo
+    const glow = 0.25 + Math.sin(time * 0.008) * 0.08;
+    ctx.fillStyle = `rgba(225, 29, 144, ${glow.toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Outer neon-magenta bumper rim
+    ctx.fillStyle = '#e11d90';
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner bright gold arcade ring
+    ctx.fillStyle = '#facc15';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Metallic inner cap
+    ctx.fillStyle = hb.smugFace || hb.disguised ? '#fef08a' : '#be185d';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.54, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Gloss highlight arc
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.84, Math.PI * 1.15, Math.PI * 1.65);
+    ctx.stroke();
+
+    if (hb.smugFace || hb.disguised) {
+      // Cheeky smug arcade bumper face!
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(-4.2, -2, 3.1, 0, Math.PI * 2);
+      ctx.arc(4.2, -2, 3.1, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-3.6, -2, 1.3, 0, Math.PI * 2);
+      ctx.arc(4.8, -2, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+      // Smug angled brows + grin
+      ctx.beginPath();
+      ctx.moveTo(-7.2, -5.5);
+      ctx.lineTo(-1.8, -4);
+      ctx.moveTo(7.2, -5.5);
+      ctx.lineTo(1.8, -4);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 3.2, 4.2, 0.1 * Math.PI, 0.9 * Math.PI);
+      ctx.stroke();
+    } else {
+      // Classic 5-point bright yellow arcade star
+      ctx.fillStyle = '#facc15';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      const spikes = 5;
+      const outerR = r * 0.44;
+      const innerR = r * 0.2;
+      for (let i = 0; i < spikes * 2; i++) {
+        const rad = i % 2 === 0 ? outerR : innerR;
+        const a = (i * Math.PI) / spikes - Math.PI * 0.5;
+        const px = Math.cos(a) * rad;
+        const py = Math.sin(a) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
   private drawSadAwBubble(ctx: CanvasRenderingContext2D, x: number, y: number): void {
     ctx.save();
     ctx.font = '700 10px "JetBrains Mono", monospace';
@@ -2793,9 +2988,13 @@ export class GameRenderer {
 
     const ringTerrified = hasActiveRing && p.alive && !p.won && p.smugTicks === 0;
     const tetherTerrified = tetherLook !== null && p.alive && !p.won;
+    const pinballDizzy = p.pinballCombo >= 2 && p.alive && !p.won;
 
     const bob = p.onGround && Math.abs(p.vx) > 25 ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5 : 0;
-    const tilt = Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
+    const tilt =
+      p.pinballFloatTicks > 0
+        ? Math.sin(time * 0.04) * 0.28
+        : Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
     ctx.translate(0, -bob);
     ctx.rotate(tilt);
     ctx.scale(p.scaleX, p.scaleY);
@@ -2855,6 +3054,40 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, top + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
+    } else if (pinballDizzy) {
+      // Dizzy pinball spiral eyes (@_@) + panicked open mouth during multi-bumper combos!
+      const spin = time * 0.018;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-5, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.arc(5, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Spinning spiral pupils
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.3;
+      for (const ex of [-5, 5]) {
+        ctx.beginPath();
+        for (let step = 0; step <= 14; step++) {
+          const frac = step / 14;
+          const ang = spin * (ex < 0 ? 1 : -1) + frac * Math.PI * 3.2;
+          const rad = frac * 3.4;
+          const sx = ex + Math.cos(ang) * rad;
+          const sy = eyeY + Math.sin(ang) * rad;
+          if (step === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        }
+        ctx.stroke();
+      }
+
+      // Panicked open-O mouth
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(0, top + 20.8, 3.6, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
     } else if (tetherTerrified && tetherLook) {
       // Scared face staring directly back at the bungee rope/anchor pulling the character!
       const pupilDx = tetherLook.dx * 2.5;

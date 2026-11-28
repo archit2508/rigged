@@ -274,6 +274,18 @@ export interface TetherScissorsDef {
   shortenPx?: number; // Default 72
 }
 
+export interface HyperBumperDef {
+  id: string;
+  col: number;
+  row: number;
+  radiusPx?: number; // Default 24
+  launchSpeed?: number; // Default 740
+  disguised?: boolean; // Renders as 100% normal solid brick until stepped on!
+  smugFace?: boolean;
+  aimTarget?: { col: number; row: number }; // Aimed comedy bank-shot target cell
+  aimAngleDeg?: number; // Fixed launch angle in degrees (0=right, -90=up)
+}
+
 export type RoomEventAction =
   | {
     type: 'shift_rect';
@@ -350,6 +362,7 @@ export interface RoomData {
   cloaks?: readonly CloakTileDef[]; // Optional translucent Cloak / Runaway Cloak tiles
   tethers?: readonly TetherAnchorDef[]; // Optional Bungee Tether anchors
   scissors?: readonly TetherScissorsDef[]; // Optional Tether Scissors (✂ CUT) pickups
+  bumpers?: readonly HyperBumperDef[]; // Optional Pinball Corner Bumpers (HYPER_BUMPER)
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -440,4 +453,12 @@ export type SimEvent =
   | { type: 'tether_snap'; x: number; y: number }
   | { type: 'tether_runaway'; fromX: number; fromY: number; toX: number; toY: number }
   | { type: 'tether_snip'; x: number; y: number; anchorX: number; anchorY: number }
-  | { type: 'tether_dull'; x: number; y: number };
+  | { type: 'tether_dull'; x: number; y: number }
+  | {
+    type: 'pinball_bump';
+    x: number;
+    y: number;
+    combo: number;
+    points: number;
+    disguisedReveal: boolean;
+  };
