@@ -6,7 +6,7 @@ import {
   type FailReelSummary,
 } from '../engine/bots.ts';
 import { InputController } from '../engine/input.ts';
-import { GameRenderer, type GhostRenderFrame } from '../engine/renderer.ts';
+import { GameRenderer, resolveBiomeForRoomId, type GhostRenderFrame } from '../engine/renderer.ts';
 import { Simulation, getDelayedSpikeDir, tileIndex } from '../engine/simulation.ts';
 import {
   FIXED_DT,
@@ -61,6 +61,8 @@ import {
   loadAllLevelStats,
   loadInboxRooms,
   loadReportedRoomCodes,
+  loadSkippedBootcampIds,
+  markBootcampSkipped,
   markChallengeCleared,
   markCommunityRoomCleared,
   markDailyRoomCleared,
@@ -211,6 +213,8 @@ export class RiggedApp {
   private currentUser: UserProfile | null = null;
   private firstDeathTipShown = false;
   private clearedBootcampIds: Set<string>;
+  private skippedBootcampIds: Set<string>;
+  private devUnlockAll = false;
   private toastTimer = 0;
 
   // Painting pointer tracking in Editor
@@ -268,6 +272,7 @@ export class RiggedApp {
     verifyBar: HTMLElement;
     xrayBar: HTMLElement;
     btnXray: HTMLButtonElement;
+    btnSkipLevel: HTMLButtonElement;
     editorDock: HTMLElement;
     editorCoach: HTMLElement;
     paletteGrid: HTMLElement;
@@ -430,6 +435,8 @@ export class RiggedApp {
     this.input = new InputController();
     this.contentStore = new ContentStore();
     this.clearedBootcampIds = getBackendServices().progress.getClearedRoomIds();
+    this.skippedBootcampIds = loadSkippedBootcampIds();
+    this.devUnlockAll = this.parseDevUnlockAllFromUrl();
     this.activeRoom = this.contentStore.getBootcampRooms()[0];
     this.editor = new RoomEditorState(undefined, () => this.contentStore.getBuilderStarters());
     this.sim = new Simulation(this.activeRoom);
@@ -684,9 +691,10 @@ export class RiggedApp {
                 <button class="banner-btn accent" id="btn-share-level-clear" type="button">${RIGGED_CAMERA_ICON_SVG}<span>Share Scorecard</span></button>
               </div>
 
-              <!-- Mercy Escape Hatch (subtle non-intrusive pill after 6 deaths) -->
+              <!-- Mercy Escape Hatch (Trap X-Ray after 15 deaths; cheeky Skip Level after 20 deaths) -->
               <div class="xray-float hidden" id="xray-bar">
-                <button class="xray-btn" id="btn-xray">👁️ Trap X-Ray (1 Run)</button>
+                <button class="xray-btn hidden" id="btn-xray">👁️ Trap X-Ray (1 Run)</button>
+                <button class="xray-btn skip-level-btn hidden" id="btn-skip-level">🏳️ Skip Level</button>
               </div>
             </div>
 
@@ -1375,6 +1383,7 @@ export class RiggedApp {
       verifyBar: q('verify-bar'),
       xrayBar: q('xray-bar'),
       btnXray: q<HTMLButtonElement>('btn-xray'),
+      btnSkipLevel: q<HTMLButtonElement>('btn-skip-level'),
       editorDock: q('editor-dock'),
       editorCoach: q('editor-coach'),
       paletteGrid: q('palette-grid'),
@@ -1923,7 +1932,11 @@ export class RiggedApp {
       soundEngine.unlock();
       soundEngine.playClick();
       if (this.isRoomLocked(nextRoom)) {
-        this.openProModal();
+        if (this.isRoomProLocked(nextRoom)) {
+          this.openProModal();
+        } else {
+          this.showToast(`Clear ${this.activeRoom.name} first to unlock ${nextRoom.name}!`);
+        }
         return;
       }
       this.startBootcampRoom(this.bootcampIndex + 1);
@@ -2585,7 +2598,7 @@ export class RiggedApp {
       this.openSplash();
     });
 
-    // Mercy Escape Hatch: Trap X-Ray (1 Run)
+    // Mercy Escape Hatch: Trap X-Ray (1 Run, unlocks at 15 deaths)
     this.els.btnXray.addEventListener('click', async () => {
       if (this.xrayUnlocking || this.xrayActive) return;
       soundEngine.unlock();
@@ -2596,11 +2609,27 @@ export class RiggedApp {
       this.els.btnXray.textContent = '👁️ Trap X-Ray (1 Run)';
       if (granted) {
         this.xrayActive = true;
-        this.els.xrayBar.classList.add('hidden');
         soundEngine.playWin();
         this.showToast('Trap X-Ray active for this run!');
         this.restartCurrentRun(true);
       }
+    });
+
+    // Cheeky Skip Level (unlocks at 20+ deaths on current campaign level)
+    this.els.btnSkipLevel.addEventListener('click', () => {
+      if (this.mode !== 'play' || this.isChallengeUrlRoom) return;
+      const rooms = this.getBootcampRooms();
+      if (this.bootcampIndex >= rooms.length - 1) return;
+      const nextRoom = rooms[this.bootcampIndex + 1];
+      soundEngine.unlock();
+      soundEngine.playClick();
+      if (this.isRoomProLocked(nextRoom)) {
+        this.openProModal();
+        return;
+      }
+      this.skippedBootcampIds = markBootcampSkipped(this.activeRoom.id);
+      this.showToast("🏳️ Skipped! We won't tell anyone... 🤫");
+      this.startBootcampRoom(this.bootcampIndex + 1);
     });
 
     // Editor controls
@@ -2842,10 +2871,52 @@ export class RiggedApp {
     this.bootSplashTimer = window.setTimeout(dismiss, 1500);
   }
 
-  private isRoomLocked(room: RoomData): boolean {
-    if (room.isFreeTeaser) return false;
+  private parseDevUnlockAllFromUrl(): boolean {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get('unlockAll') ?? params.get('devUnlock') ?? params.get('unlock');
+      if (raw === '1' || raw === 'true' || raw === 'all') return true;
+      return getPlatformBridge().getStorage('rigged_dev_unlock_all') === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  /** Dev/testing helper callable from console: `__RIGGED_APP__.setUnlockAll(true)` */
+  setUnlockAll(enabled: boolean): void {
+    this.devUnlockAll = enabled;
+    if (enabled) {
+      getPlatformBridge().setStorage('rigged_dev_unlock_all', '1');
+    } else {
+      getPlatformBridge().removeStorage('rigged_dev_unlock_all');
+    }
+    if (this.levelsOpen) this.renderLevelsModal();
+    if (this.mode === 'play') this.syncModeUI();
+    this.showToast(enabled ? '🔓 Dev mode: All campaign levels unlocked!' : '🔒 Sequential campaign progression restored.');
+  }
+
+  /** Convenience console alias: `__RIGGED_APP__.unlockAllLevels()` */
+  unlockAllLevels(): void {
+    this.setUnlockAll(true);
+  }
+
+  private isRoomProLocked(room: RoomData): boolean {
+    if (this.devUnlockAll || room.isFreeTeaser) return false;
     const pack = this.contentStore.getPackForRoomId(room.id);
     return pack?.tier === 'pro' && !isProPackUnlocked();
+  }
+
+  private isRoomLocked(room: RoomData): boolean {
+    if (this.devUnlockAll) return false;
+    if (this.isRoomProLocked(room)) return true;
+    const rooms = this.getBootcampRooms();
+    const idx = rooms.findIndex((r) => r.id === room.id);
+    if (idx <= 0) return false;
+    if (this.clearedBootcampIds.has(room.id) || this.skippedBootcampIds.has(room.id)) {
+      return false;
+    }
+    const prev = rooms[idx - 1];
+    return !this.clearedBootcampIds.has(prev.id) && !this.skippedBootcampIds.has(prev.id);
   }
 
   private getNextBootcampIndex(): number {
@@ -3030,9 +3101,11 @@ export class RiggedApp {
       if (pack.slug === currentPack.slug) btn.classList.add('is-active');
       if (pack.accent) btn.style.setProperty('--chapter-accent', pack.accent);
       const clearedInPack = pack.rooms.filter((r) => this.clearedBootcampIds.has(r.id)).length;
-      const isProLocked = pack.tier === 'pro' && !proUnlocked;
+      const isProLocked = pack.tier === 'pro' && !proUnlocked && !this.devUnlockAll;
+      const isSeqLocked =
+        !isProLocked && pack.rooms.length > 0 && this.isRoomLocked(pack.rooms[0]);
       btn.innerHTML = `
-        <span class="chapter-tab-title">${idx + 1}. ${this.escapeHtml(pack.title)}${isProLocked ? ' 🔒' : pack.tier === 'pro' ? ' 😈' : ''}</span>
+        <span class="chapter-tab-title">${idx + 1}. ${this.escapeHtml(pack.title)}${isProLocked || isSeqLocked ? ' 🔒' : pack.tier === 'pro' ? ' 😈' : ''}</span>
         <span class="chapter-tab-count">${clearedInPack}/${pack.rooms.length}</span>
       `;
       btn.addEventListener('click', () => {
@@ -3057,10 +3130,12 @@ export class RiggedApp {
     this.els.levelsGrid.innerHTML = '';
     for (const room of currentPack.rooms) {
       const globalIdx = allRooms.findIndex((r) => r.id === room.id);
+      const prevRoom = globalIdx > 0 ? allRooms[globalIdx - 1] : null;
+      const proLocked = this.isRoomProLocked(room);
       const locked = this.isRoomLocked(room);
       const cleared = this.clearedBootcampIds.has(room.id);
       const stats = allStats[room.id];
-      const zeroDeath = cleared && stats && stats.bestDeaths === 0;
+      const crownEarned = cleared && Boolean(stats) && stats.bestDeaths < 3;
       const cols = room.cols ?? GRID_COLS;
       const cpCount = room.tiles.filter((t) => t === Tile.CHECKPOINT).length;
 
@@ -3106,10 +3181,17 @@ export class RiggedApp {
       if (locked) {
         const veil = document.createElement('div');
         veil.className = 'level-lock-veil';
-        veil.innerHTML = `
-          <span class="level-lock-icon">🔒 PRO</span>
-          ${room.teaserClearRate ? `<span class="level-lock-rate">CLEAR RATE ${room.teaserClearRate} 💀</span>` : ''}
-        `;
+        if (proLocked) {
+          veil.innerHTML = `
+            <span class="level-lock-icon">🔒 PRO</span>
+            ${room.teaserClearRate ? `<span class="level-lock-rate">CLEAR RATE ${room.teaserClearRate} 💀</span>` : ''}
+          `;
+        } else {
+          veil.innerHTML = `
+            <span class="level-lock-icon">🔒 LOCKED</span>
+            ${prevRoom ? `<span class="level-lock-req">CLEAR ${this.escapeHtml(prevRoom.name)}</span>` : ''}
+          `;
+        }
         thumbWrap.appendChild(veil);
       } else if (room.isFreeTeaser) {
         const tag = document.createElement('span');
@@ -3125,17 +3207,20 @@ export class RiggedApp {
 
       const meta = document.createElement('div');
       meta.className = 'level-card-meta';
-      const bestTimeStr = stats ? `${(stats.bestTicks / 60).toFixed(2)}s` : '';
+      const bestTimeStr = cleared && stats ? `${(stats.bestTicks / 60).toFixed(2)}s` : '';
+      const crownTitle = stats
+        ? `Under 3 Deaths (${stats.bestDeaths} ${stats.bestDeaths === 1 ? 'death' : 'deaths'})`
+        : 'Under 3 Deaths';
       meta.innerHTML = `
         <div class="level-card-top">
           <strong class="level-card-name">${this.escapeHtml(room.name)}</strong>
           <span class="level-card-badges">
-            ${zeroDeath ? '<span class="gold-skull-badge" title="0-Death Clear">🏆</span>' : ''}
-            ${cleared ? '<span class="cleared-check-badge">✓</span>' : ''}
+            ${crownEarned ? `<span class="crown-badge" title="${this.escapeHtml(crownTitle)}">👑</span>` : ''}
+            ${cleared ? '<span class="cleared-check-badge" title="Cleared">✓</span>' : ''}
           </span>
         </div>
         <div class="level-card-sub">${this.escapeHtml(room.subtitle ?? '')}</div>
-        ${bestTimeStr ? `<div class="level-card-best">BEST ${bestTimeStr}</div>` : ''}
+        ${bestTimeStr ? `<div class="level-card-best">⏱ ${bestTimeStr}</div>` : ''}
       `;
 
       card.appendChild(thumbWrap);
@@ -3144,7 +3229,11 @@ export class RiggedApp {
         soundEngine.unlock();
         soundEngine.playClick();
         if (locked) {
-          this.openProModal();
+          if (proLocked) {
+            this.openProModal();
+          } else {
+            this.showToast(`Clear ${prevRoom?.name ?? 'the previous level'} first to unlock!`);
+          }
           return;
         }
         if (globalIdx >= 0) {
@@ -3494,6 +3583,8 @@ export class RiggedApp {
     this.pendingDeathBurst = null;
     this.respawnCountdown = 0;
     this.winDelayCountdown = 0;
+    this.renderer.setBiome(resolveBiomeForRoomId(room.id));
+    this.renderer.setBiome(resolveBiomeForRoomId(room.id));
     this.renderer.clearEffects();
 
     this.restartCurrentRun(false);
@@ -3836,6 +3927,7 @@ export class RiggedApp {
     this.activatedCheckpoints.clear();
     this.triggeredGravityFlips.clear();
     this.xrayActive = false;
+    this.renderer.setBiome(resolveBiomeForRoomId(this.activeRoom.id));
     this.renderer.clearEffects();
     this.restartCurrentRun(false);
     this.syncModeUI();
@@ -4398,6 +4490,7 @@ export class RiggedApp {
     this.failReelTick = 0;
     this.failReelFinishedHold = 0;
     this.failReelSplats = [];
+    this.renderer.setBiome(resolveBiomeForRoomId(this.failReelRoom.id));
     this.renderer.clearEffects();
     this.failReelSims = this.failReelRuns.map(() => new Simulation(this.failReelRoom!));
     this.sim = new Simulation(this.failReelRoom);
@@ -4668,9 +4761,11 @@ export class RiggedApp {
     }
 
     const showRoomArrows = isPlay && !this.isChallengeUrlRoom;
-    const totalRooms = this.getBootcampRooms().length;
+    const rooms = this.getBootcampRooms();
+    const totalRooms = rooms.length;
     const showPrevArrow = showRoomArrows && this.bootcampIndex > 0;
-    const showNextArrow = showRoomArrows && this.bootcampIndex < totalRooms - 1;
+    const nextRoom = this.bootcampIndex < totalRooms - 1 ? rooms[this.bootcampIndex + 1] : null;
+    const showNextArrow = showRoomArrows && nextRoom !== null && !this.isRoomLocked(nextRoom);
     this.els.btnPrevRoom.classList.toggle('hidden', !showPrevArrow);
     this.els.btnNextRoom.classList.toggle('hidden', !showNextArrow);
     this.els.btnMobilePrev.classList.toggle('hidden', !showPrevArrow);
@@ -4735,12 +4830,25 @@ export class RiggedApp {
   }
 
   private syncXrayVisibility(): void {
-    const canShow =
+    const canShowXray =
       this.mode === 'play' &&
-      this.deathsInRoom >= 6 &&
+      this.deathsInRoom >= 15 &&
       !this.xrayActive &&
       !this.xrayUnlocking;
-    this.els.xrayBar.classList.toggle('hidden', !canShow);
+    const rooms = this.getBootcampRooms();
+    const nextRoom =
+      !this.isChallengeUrlRoom && this.bootcampIndex < rooms.length - 1
+        ? rooms[this.bootcampIndex + 1]
+        : null;
+    const canShowSkip =
+      this.mode === 'play' &&
+      nextRoom !== null &&
+      this.deathsInRoom >= 20 &&
+      this.isRoomLocked(nextRoom) &&
+      !this.isRoomProLocked(nextRoom);
+    this.els.btnXray.classList.toggle('hidden', !canShowXray);
+    this.els.btnSkipLevel.classList.toggle('hidden', !canShowSkip);
+    this.els.xrayBar.classList.toggle('hidden', !(canShowXray || canShowSkip));
   }
 
   private syncTouchVisibility(): void {

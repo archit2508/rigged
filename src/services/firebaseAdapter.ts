@@ -311,6 +311,9 @@ class FirebaseContentRepository implements ContentRepository {
         packs.push({
           slug: typeof d.slug === 'string' ? d.slug : docSnap.id,
           title: typeof d.title === 'string' ? d.title : docSnap.id,
+          subtitle: typeof d.subtitle === 'string' ? d.subtitle : undefined,
+          tier: d.tier === 'pro' ? 'pro' : d.tier === 'free' ? 'free' : undefined,
+          accent: typeof d.accent === 'string' ? d.accent : undefined,
           version: typeof d.version === 'number' ? d.version : packsVersion,
           isActive: d.isActive !== false,
           sortOrder: typeof d.sortOrder === 'number' ? d.sortOrder : 0,

@@ -92,7 +92,7 @@ export const HOWTO_SLIDES: readonly HowToSlideMeta[] = [
     bullets: [
       'Tap Jump for a quick short hop; hold Jump longer to leap higher.',
       'Disable or re-enable Death Ghosts anytime via 👻 (or inside the ⏸ Pause menu).',
-      'The room timer starts on your first move; after 6 deaths, unlock Trap X-Ray for 1 run.',
+      'The room timer starts on your first move; after 15 deaths, unlock Trap X-Ray for 1 run.',
     ],
   },
   {
@@ -1101,24 +1101,29 @@ export const HOME_ATTRACT_SKITS: readonly AttractSkit[] = [
     script: () => INPUT_RIGHT,
   },
   {
-    // Skit 2: Running Door bolts past the hero while a Ceiling Slam bonks them
+    // Skit 2: Clean jump over visible spikes onto a disguised Ghost Floor pit (spoiler-free!)
     room: {
-      id: 'home-skit-door-anvil',
+      id: 'home-skit-hop-ghost',
       name: 'Attract 2',
       tiles: parseAsciiRoom([
         '##############',
         '#............#',
         '#............#',
-        '#......###A###',
         '#............#',
         '#............#',
-        '#S.......R...#',
-        '##############',
-        '##############',
+        '#............#',
+        '#S..........E#',
+        '####..##GG####',
+        '####^^##^^####',
       ]),
     },
     loopTicks: 138,
-    script: () => INPUT_RIGHT,
+    script: (_tick, sim) => {
+      if (sim.player.x >= 2.8 * TILE_SIZE && sim.player.x <= 4.3 * TILE_SIZE) {
+        return INPUT_RIGHT | INPUT_JUMP;
+      }
+      return INPUT_RIGHT;
+    },
   },
   {
     // Skit 3: Clean hop over spikes -> Fake Checkpoint flings hero right back onto them

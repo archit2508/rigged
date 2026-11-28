@@ -357,16 +357,21 @@ textarea {
   touch-action: none;
 }
 
-/* Subtle Mercy Escape Hatch Pill */
+/* Subtle Mercy Escape Hatch Pill (15-death X-Ray & 20-death Cheeky Skip) */
 .xray-float {
   position: absolute;
   bottom: 10px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
 }
 
-.xray-btn {
+.xray-btn,
+.skip-level-btn {
   appearance: none;
   border: 2px solid #38bdf8;
   background: rgba(20, 16, 14, 0.9);
@@ -383,6 +388,16 @@ textarea {
 
 .xray-btn:hover {
   background: #0c4a6e;
+  transform: translateY(-1px);
+}
+
+.skip-level-btn {
+  border-color: #f59e0b;
+  color: #fef3c7;
+}
+
+.skip-level-btn:hover {
+  background: #78350f;
   transform: translateY(-1px);
 }
 
@@ -3782,6 +3797,14 @@ textarea {
   color: #fca5a5;
 }
 
+.level-lock-hint,
+.level-lock-req {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: #e5e0d8;
+}
+
 .level-teaser-tag,
 .level-length-tag {
   position: absolute;
@@ -3838,8 +3861,10 @@ textarea {
   color: #4ade80;
 }
 
-.gold-skull-badge {
-  font-size: 0.74rem;
+.gold-skull-badge,
+.crown-badge {
+  font-size: 0.78rem;
+  line-height: 1;
 }
 
 .level-card-sub {

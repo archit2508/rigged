@@ -9,6 +9,7 @@ import type {
 
 const INBOX_KEY = 'rigged_inbox_v1';
 const CLEARED_KEY = 'rigged_bootcamp_cleared_v1';
+const SKIPPED_KEY = 'rigged_bootcamp_skipped_v1';
 const LEVEL_STATS_KEY = 'rigged_level_stats_v1';
 const PRO_UNLOCK_KEY = 'rigged_pro_unlocked_v1';
 const VIRAL_UNLOCK_KEY = 'rigged_viral_unlock_shared_v1';
@@ -206,7 +207,26 @@ export function markBootcampCleared(roomId: string): Set<string> {
 
 export function clearClearedBootcampIds(): void {
   getPlatformBridge().removeStorage(CLEARED_KEY);
+  getPlatformBridge().removeStorage(SKIPPED_KEY);
   getPlatformBridge().removeStorage(LEVEL_STATS_KEY);
+}
+
+export function loadSkippedBootcampIds(): Set<string> {
+  const raw = getPlatformBridge().getStorage(SKIPPED_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw) as string[];
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export function markBootcampSkipped(roomId: string): Set<string> {
+  const set = loadSkippedBootcampIds();
+  set.add(roomId);
+  getPlatformBridge().setStorage(SKIPPED_KEY, JSON.stringify([...set]));
+  return set;
 }
 
 export function loadAllLevelStats(): Record<string, LevelBestStats> {

@@ -15,7 +15,7 @@ describe('Home Screen Solo-Hero Attract Skits CUJ', () => {
 
     const expected = [
       { status: 'dead', requiredEvent: 'ghost_vanish' },
-      { status: 'dead', requiredEvent: 'door_scurry' },
+      { status: 'dead', requiredEvent: 'jump' },
       { status: 'dead', requiredEvent: 'spring_boing' },
       { status: 'won', requiredEvent: 'spike_pop' },
     ];
@@ -35,6 +35,10 @@ describe('Home Screen Solo-Hero Attract Skits CUJ', () => {
       assert.ok(
         events.has(expected[idx].requiredEvent),
         `Attract Skit ${idx + 1} missing event ${expected[idx].requiredEvent} (saw: ${[...events].join(',')})`,
+      );
+      assert.ok(
+        !events.has('door_scurry') && !events.has('anvil_drop'),
+        `Attract Skit ${idx + 1} must not spoil Running Door or Ceiling Slam`,
       );
     });
   });

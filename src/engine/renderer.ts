@@ -76,9 +76,160 @@ export interface OnboardingCueOptions {
   isTouch: boolean;
 }
 
+export type BiomeId = 'bootcamp' | 'double-cross' | 'gauntlet' | 'devil-pack';
+
+export interface BiomePalette {
+  id: BiomeId;
+  bg: string;
+  ink: string;
+  wallBase: string;
+  wallTop: string;
+  wallDark: string;
+  wallMortar: string;
+  wallEdge: string;
+  accent: string;
+  accentSoft: string;
+  playerBody: string;
+  exitFrame: string;
+  exitFill: string;
+  exitGlow: string;
+  exitKnob: string;
+  spikeMetal: string;
+  spikeDark: string;
+  spikeTip: string;
+  flagTeal: string;
+  flagGold: string;
+  bloodRed: string;
+  bloodDark: string;
+  dustColor: string;
+  shadowColor: string;
+  isDark: boolean;
+}
+
+export const CHAPTER_BIOMES: Readonly<Record<BiomeId, BiomePalette>> = {
+  bootcamp: {
+    id: 'bootcamp',
+    bg: '#f4ead8',
+    ink: '#1d1714',
+    wallBase: '#4c3d36',
+    wallTop: '#68544b',
+    wallDark: '#362a25',
+    wallMortar: '#352a25',
+    wallEdge: '#1d1714',
+    accent: '#f95738',
+    accentSoft: 'rgba(249, 87, 56, 0.16)',
+    playerBody: '#f95738',
+    exitFrame: '#14532d',
+    exitFill: '#16a34a',
+    exitGlow: '#4ade80',
+    exitKnob: '#fde047',
+    spikeMetal: '#cbd5e1',
+    spikeDark: '#64748b',
+    spikeTip: '#ef4444',
+    flagTeal: '#14b8a6',
+    flagGold: '#facc15',
+    bloodRed: '#dc2626',
+    bloodDark: '#991b1b',
+    dustColor: 'rgba(120, 96, 76, 0.13)',
+    shadowColor: 'rgba(42, 31, 24, 0.075)',
+    isDark: false,
+  },
+  'double-cross': {
+    id: 'double-cross',
+    bg: '#e4eef5',
+    ink: '#111c27',
+    wallBase: '#2b3a4a',
+    wallTop: '#41576e',
+    wallDark: '#1c2733',
+    wallMortar: '#1f2c39',
+    wallEdge: '#111c27',
+    accent: '#0ea5e9',
+    accentSoft: 'rgba(14, 165, 233, 0.18)',
+    playerBody: '#f95738',
+    exitFrame: '#14532d',
+    exitFill: '#16a34a',
+    exitGlow: '#4ade80',
+    exitKnob: '#fde047',
+    spikeMetal: '#e2e8f0',
+    spikeDark: '#64748b',
+    spikeTip: '#ef4444',
+    flagTeal: '#0ea5e9',
+    flagGold: '#facc15',
+    bloodRed: '#dc2626',
+    bloodDark: '#991b1b',
+    dustColor: 'rgba(43, 58, 74, 0.13)',
+    shadowColor: 'rgba(17, 28, 39, 0.085)',
+    isDark: false,
+  },
+  gauntlet: {
+    id: 'gauntlet',
+    bg: '#ece6f7',
+    ink: '#1b1126',
+    wallBase: '#352447',
+    wallTop: '#4e3766',
+    wallDark: '#231630',
+    wallMortar: '#261835',
+    wallEdge: '#1b1126',
+    accent: '#d946ef',
+    accentSoft: 'rgba(217, 70, 239, 0.18)',
+    playerBody: '#f95738',
+    exitFrame: '#14532d',
+    exitFill: '#16a34a',
+    exitGlow: '#4ade80',
+    exitKnob: '#fde047',
+    spikeMetal: '#e2e8f0',
+    spikeDark: '#64748b',
+    spikeTip: '#ef4444',
+    flagTeal: '#14b8a6',
+    flagGold: '#facc15',
+    bloodRed: '#dc2626',
+    bloodDark: '#991b1b',
+    dustColor: 'rgba(107, 33, 168, 0.13)',
+    shadowColor: 'rgba(27, 17, 38, 0.09)',
+    isDark: false,
+  },
+  'devil-pack': {
+    id: 'devil-pack',
+    bg: '#241a1a',
+    ink: '#0d0707',
+    wallBase: '#4a1f1f',
+    wallTop: '#7f1d1d',
+    wallDark: '#2b0f0f',
+    wallMortar: '#301212',
+    wallEdge: '#7f1d1d',
+    accent: '#f59e0b',
+    accentSoft: 'rgba(245, 158, 11, 0.24)',
+    playerBody: '#f59e0b',
+    exitFrame: '#166534',
+    exitFill: '#22c55e',
+    exitGlow: '#86efac',
+    exitKnob: '#fde047',
+    spikeMetal: '#f1f5f9',
+    spikeDark: '#94a3b8',
+    spikeTip: '#ef4444',
+    flagTeal: '#2dd4bf',
+    flagGold: '#fbbf24',
+    bloodRed: '#ef4444',
+    bloodDark: '#b91c1c',
+    dustColor: 'rgba(245, 158, 11, 0.19)',
+    shadowColor: 'rgba(0, 0, 0, 0.3)',
+    isDark: true,
+  },
+};
+
+export function resolveBiomeForRoomId(roomId?: string): BiomePalette {
+  if (!roomId) return CHAPTER_BIOMES.bootcamp;
+  const lower = roomId.toLowerCase();
+  if (lower.startsWith('ch2-')) return CHAPTER_BIOMES['double-cross'];
+  if (lower.startsWith('ch3-')) return CHAPTER_BIOMES.gauntlet;
+  if (lower.startsWith('ch4-')) return CHAPTER_BIOMES['devil-pack'];
+  return CHAPTER_BIOMES.bootcamp;
+}
+
 export interface RenderOptions {
   mode: 'play' | 'editor' | 'failreel';
   sim: Simulation;
+  biome?: BiomePalette;
   ghosts: GhostRenderFrame[];
   splats: DeathSplat[];
   smearedAnvils?: ReadonlySet<string>;
@@ -99,27 +250,6 @@ export interface RenderOptions {
   paused?: boolean;
   frameTime: number;
 }
-
-const COLORS = {
-  bg: '#f3e9d7',
-  ink: '#1d1714',
-  wallBase: '#4a3b34',
-  wallTop: '#645047',
-  wallDark: '#362a25',
-  wallMortar: '#352a25',
-  playerBody: '#f95738',
-  exitFrame: '#14532d',
-  exitFill: '#16a34a',
-  exitGlow: '#4ade80',
-  exitKnob: '#fde047',
-  spikeMetal: '#cbd5e1',
-  spikeDark: '#64748b',
-  spikeTip: '#ef4444',
-  flagTeal: '#14b8a6',
-  flagGold: '#facc15',
-  bloodRed: '#dc2626',
-  bloodDark: '#991b1b',
-};
 
 const ALL_EXPOSED_EDGES: BrickEdges = {
   topExposed: true,
@@ -143,6 +273,7 @@ export class GameRenderer {
   private worldWidthHint = WORLD_WIDTH;
   private scaleX = 1;
   private scaleY = 1;
+  private palette: BiomePalette = CHAPTER_BIOMES.bootcamp;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -150,6 +281,14 @@ export class GameRenderer {
     if (!ctx) throw new Error('Canvas 2D context unavailable');
     this.ctx = ctx;
     this.resize();
+  }
+
+  setBiome(biome: BiomePalette): void {
+    this.palette = biome;
+  }
+
+  getBiome(): BiomePalette {
+    return this.palette;
   }
 
   private rand(): number {
@@ -224,7 +363,7 @@ export class GameRenderer {
     });
   }
 
-  spawnDeathGibs(x: number, y: number, color = COLORS.playerBody, cause?: string): void {
+  spawnDeathGibs(x: number, y: number, color = this.palette.playerBody, cause?: string): void {
     this.addShake(cause === 'anvil' ? 1.0 : 0.8);
     for (let i = 0; i < 22; i++) {
       const angle = this.rand() * Math.PI * 2;
@@ -237,7 +376,7 @@ export class GameRenderer {
         vx: Math.cos(angle) * mag,
         vy: Math.sin(angle) * mag - 95,
         size: 4 + this.rand() * 5.5,
-        color: i % 3 === 0 ? COLORS.bloodRed : color,
+        color: i % 3 === 0 ? this.palette.bloodRed : color,
         life: 0,
         maxLife: 28 + this.rand() * 18,
         gravity: 780,
@@ -248,7 +387,7 @@ export class GameRenderer {
 
   ingestEvents(
     events: SimEvent[],
-    burstColor = COLORS.playerBody,
+    burstColor = this.palette.playerBody,
     silentPops = false,
     deferDeathBurst = false,
   ): void {
@@ -281,7 +420,7 @@ export class GameRenderer {
             ev.col * TILE_SIZE + TILE_SIZE * 0.5,
             ev.row * TILE_SIZE + TILE_SIZE * 0.5,
             12,
-            COLORS.wallTop,
+            this.palette.wallTop,
             140,
             24,
             380,
@@ -557,6 +696,10 @@ export class GameRenderer {
   }
 
   render(opts: RenderOptions): void {
+    this.palette =
+      opts.mode === 'editor'
+        ? CHAPTER_BIOMES.bootcamp
+        : (opts.biome ?? resolveBiomeForRoomId(opts.sim.room.id));
     const ctx = this.ctx;
     const renderAlpha = opts.renderAlpha ?? 1;
     // Keep transform synced without forcing unnecessary canvas allocations
@@ -571,8 +714,13 @@ export class GameRenderer {
       ctx.translate(ox, oy);
     }
 
-    // 1. Clean warm cream negative space
-    ctx.fillStyle = COLORS.bg;
+    this.palette =
+      opts.mode === 'editor'
+        ? CHAPTER_BIOMES.bootcamp
+        : (opts.biome ?? resolveBiomeForRoomId(opts.sim.room.id));
+
+    // 1. Clean chapter biome negative space
+    ctx.fillStyle = this.palette.bg;
     ctx.fillRect(-16, -16, WORLD_WIDTH + 32, WORLD_HEIGHT + 32);
 
     // Subtle tile grid lines ONLY in Build Mode!
@@ -817,7 +965,7 @@ export class GameRenderer {
     // 11. Live Player (frozen in O_O panic during 45ms hit-stop!)
     if (opts.mode === 'play' && (activeSim.player.alive || opts.hitStopActive)) {
       const playerAlpha = opts.hitStopActive ? 1 : renderAlpha;
-      this.drawPlayer(ctx, activeSim.player, COLORS.playerBody, 1, opts.frameTime, playerAlpha);
+      this.drawPlayer(ctx, activeSim.player, this.palette.playerBody, 1, opts.frameTime, playerAlpha);
 
       // Bright 2-frame impact ring on death hit-stop (zero full-canvas wash!)
       if (opts.hitStopActive && (opts.hitStopFrame === 1 || opts.hitStopFrame === 2)) {
@@ -831,7 +979,7 @@ export class GameRenderer {
         ctx.arc(cx, cy, ringR, 0, Math.PI * 2);
         ctx.stroke();
 
-        ctx.strokeStyle = COLORS.bloodRed;
+        ctx.strokeStyle = this.palette.bloodRed;
         ctx.lineWidth = 2.2;
         ctx.beginPath();
         ctx.arc(cx, cy, ringR + 5, 0, Math.PI * 2);
@@ -869,7 +1017,7 @@ export class GameRenderer {
 
   private drawAmbientDustMotes(ctx: CanvasRenderingContext2D, time: number): void {
     ctx.save();
-    ctx.fillStyle = 'rgba(120, 96, 76, 0.13)';
+    ctx.fillStyle = this.palette.dustColor;
     for (let i = 0; i < 16; i++) {
       const seed = i * 97 + 13;
       const baseX = (seed * 53) % (WORLD_WIDTH - 96) + 48;
@@ -893,7 +1041,7 @@ export class GameRenderer {
     maxVisCol = cols - 1,
   ): void {
     ctx.save();
-    ctx.fillStyle = 'rgba(42, 31, 24, 0.075)';
+    ctx.fillStyle = this.palette.shadowColor;
     const shadowSize = 7;
 
     for (const idx of seamlessGrid) {
@@ -1082,11 +1230,11 @@ export class GameRenderer {
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    ctx.fillStyle = COLORS.wallBase;
+    ctx.fillStyle = this.palette.wallBase;
     ctx.fillRect(fillX, fillY, fillW, fillH);
 
     // Subtle continuous stone mortar texture (identical across all brick types)
-    ctx.fillStyle = COLORS.wallMortar;
+    ctx.fillStyle = this.palette.wallMortar;
     ctx.fillRect(fillX, by + TILE_SIZE * 0.5 - 1, fillW, 2);
     const offset = Math.floor((row % 2 === 0 ? 0.35 : 0.65) * TILE_SIZE);
     ctx.fillRect(bx + offset, fillY, 2, TILE_SIZE * 0.5 + bleedT);
@@ -1094,19 +1242,19 @@ export class GameRenderer {
 
     // Subtle mortar divider on top joins for cohesive masonry without seam outlines
     if (!edges.topExposed) {
-      ctx.fillStyle = COLORS.wallMortar;
+      ctx.fillStyle = this.palette.wallMortar;
       ctx.fillRect(fillX, fillY, fillW, 1.5 + bleedT);
     }
 
     // Highlight bevel ONLY on exposed top edge
     if (edges.topExposed) {
-      ctx.fillStyle = COLORS.wallTop;
+      ctx.fillStyle = this.palette.wallTop;
       ctx.fillRect(fillX, by + 1, fillW, 5);
     }
 
     // Shadow lip ONLY on exposed bottom edge
     if (edges.bottomExposed) {
-      ctx.fillStyle = COLORS.wallDark;
+      ctx.fillStyle = this.palette.wallDark;
       ctx.fillRect(fillX, by + TILE_SIZE - 5, fillW, 4);
     }
 
@@ -1116,7 +1264,7 @@ export class GameRenderer {
     }
 
     // Crisp cartoon ink outline ONLY on exposed air-facing edges!
-    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeStyle = this.palette.wallEdge;
     ctx.lineWidth = 2;
     ctx.beginPath();
     if (edges.topExposed) {
@@ -1142,9 +1290,9 @@ export class GameRenderer {
 
   private drawStartMarker(ctx: CanvasRenderingContext2D, x: number, y: number): void {
     ctx.save();
-    ctx.fillStyle = 'rgba(249, 87, 56, 0.16)';
+    ctx.fillStyle = this.palette.accentSoft;
     ctx.fillRect(x + 8, y + TILE_SIZE - 8, TILE_SIZE - 16, 6);
-    ctx.fillStyle = '#f95738';
+    ctx.fillStyle = this.palette.accent;
     ctx.fillRect(x + 12, y + TILE_SIZE - 5, TILE_SIZE - 24, 3);
     ctx.restore();
   }
@@ -1169,14 +1317,14 @@ export class GameRenderer {
     const cx = x + TILE_SIZE * 0.5;
     const pulse = 0.85 + Math.sin(time * 0.006) * 0.15;
 
-    ctx.fillStyle = `rgba(74, 222, 128, ${0.22 * pulse})`;
+    ctx.fillStyle = `rgba(74, 222, 128, ${(this.palette.isDark ? 0.34 : 0.22) * pulse})`;
     ctx.beginPath();
     ctx.roundRect(x + 4, y + 2, TILE_SIZE - 8, TILE_SIZE - 2, [14, 14, 2, 2]);
     ctx.fill();
 
     if (scurrying) {
       const stride = Math.sin(scurryTicks * 1.25) * 9;
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 3;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -1191,26 +1339,26 @@ export class GameRenderer {
       ctx.stroke();
     }
 
-    ctx.fillStyle = COLORS.exitFrame;
-    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = this.palette.exitFrame;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.roundRect(x + 8, y + 5, TILE_SIZE - 16, TILE_SIZE - 5, [12, 12, 0, 0]);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = COLORS.exitFill;
+    ctx.fillStyle = this.palette.exitFill;
     ctx.beginPath();
     ctx.roundRect(x + 12, y + 9, TILE_SIZE - 24, TILE_SIZE - 10, [8, 8, 0, 0]);
     ctx.fill();
 
-    ctx.fillStyle = COLORS.exitGlow;
+    ctx.fillStyle = this.palette.exitGlow;
     ctx.globalAlpha = 0.45 * pulse;
     ctx.fillRect(x + 15, y + 13, 6, TILE_SIZE - 18);
     ctx.globalAlpha = 1;
 
-    ctx.fillStyle = COLORS.exitKnob;
-    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = this.palette.exitKnob;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.arc(x + TILE_SIZE - 16, y + 29, 3.2, 0, Math.PI * 2);
@@ -1221,7 +1369,7 @@ export class GameRenderer {
       const eyeY = y + 18;
       const look = facing * 1.5;
       ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(cx - 4.5, eyeY, 3.5, 0, Math.PI * 2);
@@ -1229,7 +1377,7 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
       ctx.arc(cx - 4.5 + look, eyeY, 1.5, 0, Math.PI * 2);
       ctx.arc(cx + 4.5 + look, eyeY, 1.5, 0, Math.PI * 2);
@@ -1256,7 +1404,7 @@ export class GameRenderer {
       const baseY = dir === 'up' ? y + TILE_SIZE : y;
       const tipY = dir === 'up' ? y + TILE_SIZE - h : y + h;
 
-      ctx.fillStyle = COLORS.spikeMetal;
+      ctx.fillStyle = this.palette.spikeMetal;
       ctx.beginPath();
       ctx.moveTo(sx + 1, baseY);
       ctx.lineTo(tipX, tipY);
@@ -1264,7 +1412,7 @@ export class GameRenderer {
       ctx.closePath();
       ctx.fill();
 
-      ctx.fillStyle = COLORS.spikeDark;
+      ctx.fillStyle = this.palette.spikeDark;
       ctx.beginPath();
       ctx.moveTo(tipX, baseY);
       ctx.lineTo(tipX, tipY);
@@ -1272,7 +1420,7 @@ export class GameRenderer {
       ctx.closePath();
       ctx.fill();
 
-      ctx.fillStyle = COLORS.spikeTip;
+      ctx.fillStyle = this.palette.spikeTip;
       ctx.beginPath();
       ctx.moveTo(tipX - 3.2, dir === 'up' ? tipY + 7 : tipY - 7);
       ctx.lineTo(tipX, tipY);
@@ -1280,7 +1428,7 @@ export class GameRenderer {
       ctx.closePath();
       ctx.fill();
 
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(sx + 1, baseY);
@@ -1318,7 +1466,7 @@ export class GameRenderer {
 
     if (gf.phase === 'shaking') {
       ctx.save();
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.9;
       ctx.beginPath();
       ctx.moveTo(x + 12, y + 2);
@@ -1419,13 +1567,13 @@ export class GameRenderer {
 
     // Crush splatter attached directly to the bottom edge of the Ceiling Slam block!
     if (smeared) {
-      ctx.fillStyle = COLORS.bloodRed;
+      ctx.fillStyle = this.palette.bloodRed;
       ctx.fillRect(x + 3, y + TILE_SIZE - 7, TILE_SIZE - 6, 6);
-      ctx.fillStyle = COLORS.bloodDark;
+      ctx.fillStyle = this.palette.bloodDark;
       ctx.fillRect(x + 9, y + TILE_SIZE - 5, 11, 5);
       ctx.fillRect(x + 27, y + TILE_SIZE - 4, 9, 4);
       // Tiny hanging crimson droplets moving with the block
-      ctx.fillStyle = COLORS.bloodRed;
+      ctx.fillStyle = this.palette.bloodRed;
       ctx.fillRect(x + 12, y + TILE_SIZE - 1, 3, 4);
       ctx.fillRect(x + 32, y + TILE_SIZE - 1, 2.5, 3);
     }
@@ -1435,11 +1583,11 @@ export class GameRenderer {
     ctx.fillStyle = '#fef3c7';
     ctx.fillRect(cx - 11, cy - 3, 7, 5);
     ctx.fillRect(cx + 4, cy - 3, 7, 5);
-    ctx.fillStyle = COLORS.ink;
+    ctx.fillStyle = this.palette.ink;
     ctx.fillRect(cx - 8, cy - 1, 3, 3);
     ctx.fillRect(cx + 5, cy - 1, 3, 3);
 
-    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.moveTo(cx - 13, cy - 7);
@@ -1534,15 +1682,15 @@ export class GameRenderer {
 
     ctx.save();
     if (!ts.triggered) {
-      ctx.fillStyle = COLORS.flagGold;
-      ctx.strokeStyle = COLORS.ink;
+      ctx.fillStyle = this.palette.flagGold;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(x + 8, baseY - 8, TILE_SIZE - 16, 8, [4, 4, 0, 0]);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(cx - 4, baseY - 8);
@@ -1550,8 +1698,8 @@ export class GameRenderer {
       ctx.stroke();
 
       const wave = Math.sin(time * 0.008) * 2.5;
-      ctx.fillStyle = COLORS.flagTeal;
-      ctx.strokeStyle = COLORS.ink;
+      ctx.fillStyle = this.palette.flagTeal;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       ctx.moveTo(cx - 3, y + 11);
@@ -1569,7 +1717,7 @@ export class GameRenderer {
       const springStretch = ts.bounceTicks > 0 ? 14 + Math.sin(ts.bounceTicks * 0.9) * 8 : 10;
       const topY = baseY - 8 - springStretch;
 
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 3;
       ctx.beginPath();
       ctx.moveTo(cx - 10, baseY - 3);
@@ -1579,14 +1727,14 @@ export class GameRenderer {
       ctx.stroke();
 
       ctx.fillStyle = '#ef4444';
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(x + 7, topY - 4, TILE_SIZE - 14, 9, 4);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.moveTo(x + 12, baseY - 4);
@@ -1604,8 +1752,8 @@ export class GameRenderer {
 
     ctx.save();
     // Base pedestal (100% identical to Troll Spring while idle so players genuinely test flags!)
-    ctx.fillStyle = cp.activated ? '#10b981' : COLORS.flagGold;
-    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = cp.activated ? '#10b981' : this.palette.flagGold;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.roundRect(x + 8, baseY - 8, TILE_SIZE - 16, 8, [4, 4, 0, 0]);
@@ -1613,7 +1761,7 @@ export class GameRenderer {
     ctx.stroke();
 
     // Flagpole
-    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(cx - 4, baseY - 8);
@@ -1622,8 +1770,8 @@ export class GameRenderer {
 
     // Banner (waves bright emerald/gold once activated!)
     const wave = Math.sin(time * (cp.activated ? 0.012 : 0.008)) * 2.5;
-    ctx.fillStyle = cp.activated ? '#22c55e' : COLORS.flagTeal;
-    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = cp.activated ? '#22c55e' : this.palette.flagTeal;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     ctx.moveTo(cx - 3, y + 11);
@@ -1676,7 +1824,7 @@ export class GameRenderer {
     ctx.fillStyle = '#fef3c7';
     ctx.fillRect(cx - 12, cy - 3, 8, 5);
     ctx.fillRect(cx + 4, cy - 3, 8, 5);
-    ctx.fillStyle = COLORS.ink;
+    ctx.fillStyle = this.palette.ink;
     ctx.fillRect(cx - 9, cy - 1, 4, 3);
     ctx.fillRect(cx + 7, cy - 1, 4, 3);
     ctx.fillRect(cx - 6, cy + 9, 12, 2.2);
@@ -1707,7 +1855,7 @@ export class GameRenderer {
     }
     const cx = x + TILE_SIZE * 0.5;
     ctx.fillStyle = '#7f1d1d';
-    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.roundRect(x + 8, y + 5, TILE_SIZE - 16, TILE_SIZE - 5, [12, 12, 0, 0]);
@@ -1723,7 +1871,7 @@ export class GameRenderer {
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(cx - 9, y + 17, 6, 4);
     ctx.fillRect(cx + 3, y + 17, 6, 4);
-    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(cx - 10, y + 14);
@@ -1795,8 +1943,8 @@ export class GameRenderer {
     ctx.fillRect(trailX, ry + 3, 16, 8);
 
     // Metallic dart spearhead
-    ctx.fillStyle = COLORS.spikeMetal;
-    ctx.strokeStyle = COLORS.ink;
+    ctx.fillStyle = this.palette.spikeMetal;
+    ctx.strokeStyle = this.palette.ink;
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     if (d.dir === 1) {
@@ -1815,7 +1963,7 @@ export class GameRenderer {
     ctx.stroke();
 
     // Red tip accent
-    ctx.fillStyle = COLORS.spikeTip;
+    ctx.fillStyle = this.palette.spikeTip;
     ctx.beginPath();
     if (d.dir === 1) {
       ctx.moveTo(rx + 26, midY);
@@ -1924,17 +2072,25 @@ export class GameRenderer {
     const top = -h;
 
     const stride = p.onGround ? Math.sin(p.runCycle * 2) * 3.5 : 2.5;
-    ctx.fillStyle = COLORS.ink;
+    ctx.fillStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
     ctx.fillRect(-7 + stride, -3, 5, 4);
     ctx.fillRect(2 - stride, -3, 5, 4);
 
     ctx.fillStyle = bodyColor;
-    ctx.strokeStyle = COLORS.ink;
+    ctx.strokeStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
     ctx.lineWidth = 2.4;
     ctx.beginPath();
     ctx.roundRect(left, top, w, h - 2, 6);
     ctx.fill();
     ctx.stroke();
+
+    if (this.palette.isDark) {
+      ctx.strokeStyle = 'rgba(255, 248, 220, 0.26)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(left - 1, top - 1, w + 2, h, 7);
+      ctx.stroke();
+    }
 
     ctx.fillStyle = 'rgba(255,255,255,0.28)';
     ctx.fillRect(left + 4, top + 3, w - 8, 4);
@@ -1944,7 +2100,7 @@ export class GameRenderer {
 
     if (p.won) {
       // Cheerful victorious ^_^ face when settled in the doorway
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 2;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -1960,7 +2116,7 @@ export class GameRenderer {
     } else if (p.panic) {
       const jitter = Math.sin(time * 0.45) * 0.9;
       ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.7;
       ctx.beginPath();
       ctx.arc(-5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
@@ -1968,19 +2124,19 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
       ctx.arc(-5.2 + lookX * 0.3 + jitter, eyeY, 1.3, 0, Math.PI * 2);
       ctx.arc(5.2 + lookX * 0.3 - jitter, eyeY, 1.3, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
       ctx.ellipse(lookX * 0.25, top + 20.5, 3.6, 4.6, 0, 0, Math.PI * 2);
       ctx.fill();
     } else {
       ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.arc(-4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
@@ -1988,13 +2144,13 @@ export class GameRenderer {
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = COLORS.ink;
+      ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
       ctx.arc(-4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
       ctx.arc(4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeStyle = this.palette.ink;
       ctx.lineWidth = 1.6;
       ctx.lineCap = 'round';
       ctx.beginPath();
@@ -2072,8 +2228,8 @@ export class GameRenderer {
   private drawDeathSplat(ctx: CanvasRenderingContext2D, splat: DeathSplat): void {
     ctx.save();
     ctx.translate(splat.x, splat.y);
-    ctx.fillStyle = splat.color;
-    ctx.globalAlpha = 0.74;
+    ctx.fillStyle = this.palette.isDark ? this.palette.bloodRed : splat.color;
+    ctx.globalAlpha = this.palette.isDark ? 0.88 : 0.74;
 
     if (splat.surface === 'floor' || splat.surface === 'anvil' || splat.surface === 'spike') {
       ctx.beginPath();
@@ -2270,8 +2426,8 @@ export class GameRenderer {
 
         if (t === Tile.START) {
           ctx.save();
-          ctx.fillStyle = COLORS.playerBody;
-          ctx.strokeStyle = COLORS.ink;
+          ctx.fillStyle = this.palette.playerBody;
+          ctx.strokeStyle = this.palette.ink;
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.roundRect(x + 12, y + 16, 24, 28, 6);
@@ -2625,7 +2781,7 @@ export class GameRenderer {
       ctx.fillStyle = pt.color;
       ctx.fillRect(px - pt.size * 0.5, py - pt.size * 0.5, pt.size, pt.size);
       if (pt.gib) {
-        ctx.strokeStyle = COLORS.ink;
+        ctx.strokeStyle = this.palette.ink;
         ctx.lineWidth = 1.2;
         ctx.strokeRect(px - pt.size * 0.5, py - pt.size * 0.5, pt.size, pt.size);
       }
