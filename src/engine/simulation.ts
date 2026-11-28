@@ -11,7 +11,10 @@ import {
   type DeathCause,
   type RoomData,
   type RoomEvent,
+  type ShiftEasing,
+  type ShiftLoopMode,
   type SimEvent,
+  type SpikeDir,
   type TileType,
 } from './types.ts';
 
@@ -201,6 +204,16 @@ export interface MovingChunkTile {
   dx: number;
   dy: number;
   tile: TileType;
+  spikeDir?: SpikeDir;
+}
+
+export interface MovingChunkSegment {
+  fromX: number;
+  fromY: number;
+  toX: number;
+  toY: number;
+  durationTicks: number;
+  pauseTicks: number;
 }
 
 export interface MovingChunkState {
@@ -218,6 +231,12 @@ export interface MovingChunkState {
   targetY: number;
   ticks: number;
   durationTicks: number;
+  easing: ShiftEasing;
+  loop: ShiftLoopMode;
+  segments: MovingChunkSegment[];
+  segmentIndex: number;
+  segmentDir: 1 | -1;
+  pauseRemaining: number;
   done: boolean;
   crushPlayer: boolean;
 }
@@ -241,6 +260,51 @@ export function isInBounds(
   rows = GRID_ROWS,
 ): boolean {
   return col >= 0 && col < cols && row >= 0 && row < rows;
+}
+
+/**
+ * Determine 4-way spike orientation ('up' | 'down' | 'left' | 'right') from adjacent solid surfaces.
+ * Used when lifting SPIKE tiles into movingChunks ("Running Spikes" & moving spike walls).
+ */
+export function getSpikeDir4(
+  tiles: readonly TileType[],
+  col: number,
+  row: number,
+  cols = GRID_COLS,
+  rows = GRID_ROWS,
+): SpikeDir {
+  const isSolidSurface = (c: number, r: number): boolean => {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) return true;
+    const t = tiles[tileIndex(c, r, cols)];
+    return (
+      t === Tile.SOLID ||
+      t === Tile.GHOST_FLOOR ||
+      t === Tile.DELAYED_SPIKE ||
+      t === Tile.SIDE_SPIKE ||
+      t === Tile.CEILING_SLAM ||
+      t === Tile.POP_WALL
+    );
+  };
+  const solidBelow = isSolidSurface(col, row + 1);
+  const solidAbove = isSolidSurface(col, row - 1);
+  const solidLeft = isSolidSurface(col - 1, row);
+  const solidRight = isSolidSurface(col + 1, row);
+
+  if (solidBelow && !solidAbove) return 'up';
+  if (solidAbove && !solidBelow) return 'down';
+  if (solidLeft && !solidRight) return 'right';
+  if (solidRight && !solidLeft) return 'left';
+  if (solidBelow) return 'up';
+  if (solidAbove) return 'down';
+  if (solidLeft) return 'right';
+  if (solidRight) return 'left';
+  return 'up';
+}
+
+function applyShiftEasing(progress: number, easing: ShiftEasing): number {
+  if (easing === 'linear') return progress;
+  if (easing === 'easeIn') return progress * progress * progress;
+  return 1 - Math.pow(1 - progress, 3);
 }
 
 /**
@@ -1336,105 +1400,143 @@ export class Simulation {
     const p = this.player;
     for (const ch of this.movingChunks) {
       if (ch.done) continue;
-      ch.ticks++;
-      const progress = Math.min(1, ch.ticks / Math.max(1, ch.durationTicks));
-      const eased = 1 - Math.pow(1 - progress, 3);
-      ch.x = ch.startX + (ch.targetX - ch.startX) * eased;
-      ch.y = ch.startY + (ch.targetY - ch.startY) * eased;
-      if (ch.ticks >= ch.durationTicks) {
-        ch.x = ch.targetX;
-        ch.y = ch.targetY;
-        ch.done = true;
-      }
 
-      const deltaX = ch.x - ch.prevX;
-      const deltaY = ch.y - ch.prevY;
-
-      // Carry player if standing on top of any solid tile in the chunk
-      let carried = false;
-      for (const ct of ch.tiles) {
-        if (!this.isChunkTileSolid(ct.tile)) continue;
-        const prevBx = ch.prevX + ct.dx * TILE_SIZE;
-        const prevBy = ch.prevY + ct.dy * TILE_SIZE;
-        const standingOn =
-          p.x + p.w > prevBx + 2 &&
-          p.x < prevBx + TILE_SIZE - 2 &&
-          ((p.gravityDir === 1 && Math.abs(p.y + p.h - prevBy) <= 3.5) ||
-            (p.gravityDir === -1 && Math.abs(p.y - (prevBy + TILE_SIZE)) <= 3.5));
-        if (standingOn) {
-          if (deltaX !== 0) {
-            p.x += deltaX;
-            const minRow = Math.floor((p.y + 1) / TILE_SIZE);
-            const maxRow = Math.floor((p.y + p.h - 1) / TILE_SIZE);
-            if (deltaX > 0) {
-              const rightCol = Math.floor((p.x + p.w) / TILE_SIZE);
-              for (let r = minRow; r <= maxRow; r++) {
-                if (this.isCellSolid(rightCol, r)) {
-                  p.x = rightCol * TILE_SIZE - p.w;
-                  break;
-                }
-              }
-            } else {
-              const leftCol = Math.floor(p.x / TILE_SIZE);
-              for (let r = minRow; r <= maxRow; r++) {
-                if (this.isCellSolid(leftCol, r)) {
-                  p.x = (leftCol + 1) * TILE_SIZE;
-                  break;
-                }
-              }
-            }
-          }
-          if (deltaY !== 0) {
-            p.y += deltaY;
-            const minCol = Math.floor((p.x + 1) / TILE_SIZE);
-            const maxCol = Math.floor((p.x + p.w - 1) / TILE_SIZE);
-            if (deltaY > 0) {
-              const bottomRow = Math.floor((p.y + p.h) / TILE_SIZE);
-              for (let c = minCol; c <= maxCol; c++) {
-                if (this.isCellSolid(c, bottomRow)) {
-                  p.y = bottomRow * TILE_SIZE - p.h;
-                  break;
-                }
-              }
-            } else {
-              const topRow = Math.floor(p.y / TILE_SIZE);
-              for (let c = minCol; c <= maxCol; c++) {
-                if (this.isCellSolid(c, topRow)) {
-                  p.y = (topRow + 1) * TILE_SIZE;
-                  break;
-                }
-              }
-            }
-          }
-          carried = true;
-          break;
+        if (ch.pauseRemaining > 0) {
+          ch.pauseRemaining--;
+          continue;
         }
-      }
 
-      // Push player if moving wall/ceiling slides into them; crush if squeezed into static solid!
-      if (!carried) {
+        const seg = ch.segments[ch.segmentIndex];
+        if (!seg) {
+          ch.done = true;
+          continue;
+        }
+
+        const segFromX = ch.segmentDir === 1 ? seg.fromX : seg.toX;
+        const segFromY = ch.segmentDir === 1 ? seg.fromY : seg.toY;
+        const segToX = ch.segmentDir === 1 ? seg.toX : seg.fromX;
+        const segToY = ch.segmentDir === 1 ? seg.toY : seg.fromY;
+
+        ch.ticks++;
+        const progress = Math.min(1, ch.ticks / Math.max(1, seg.durationTicks));
+        const eased = applyShiftEasing(progress, ch.easing);
+        ch.x = segFromX + (segToX - segFromX) * eased;
+        ch.y = segFromY + (segToY - segFromY) * eased;
+
+        if (ch.ticks >= seg.durationTicks) {
+          ch.x = segToX;
+          ch.y = segToY;
+          ch.ticks = 0;
+
+          if (ch.segmentDir === 1) {
+            if (ch.segmentIndex < ch.segments.length - 1) {
+              ch.pauseRemaining = seg.pauseTicks;
+              ch.segmentIndex++;
+            } else if (ch.loop === 'pingpong') {
+              ch.pauseRemaining = seg.pauseTicks;
+              ch.segmentDir = -1;
+            } else {
+              ch.done = true;
+            }
+          } else {
+            if (ch.segmentIndex > 0) {
+              ch.pauseRemaining = ch.segments[ch.segmentIndex - 1].pauseTicks;
+              ch.segmentIndex--;
+            } else {
+              ch.pauseRemaining = ch.segments[0].pauseTicks;
+              ch.segmentDir = 1;
+            }
+          }
+        }
+
+        const deltaX = ch.x - ch.prevX;
+        const deltaY = ch.y - ch.prevY;
+
+        // Carry player if standing on top of any solid tile in the chunk
+        let carried = false;
         for (const ct of ch.tiles) {
           if (!this.isChunkTileSolid(ct.tile)) continue;
-          const bx = ch.x + ct.dx * TILE_SIZE;
-          const by = ch.y + ct.dy * TILE_SIZE;
-          if (this.rectsOverlap(p.x, p.y, p.w, p.h, bx, by, TILE_SIZE, TILE_SIZE)) {
-            if (Math.abs(deltaX) >= Math.abs(deltaY)) {
-              p.x = deltaX >= 0 ? bx + TILE_SIZE : bx - p.w;
-            } else {
-              p.y = deltaY >= 0 ? by + TILE_SIZE : by - p.h;
+          const prevBx = ch.prevX + ct.dx * TILE_SIZE;
+          const prevBy = ch.prevY + ct.dy * TILE_SIZE;
+          const standingOn =
+            p.x + p.w > prevBx + 2 &&
+            p.x < prevBx + TILE_SIZE - 2 &&
+            ((p.gravityDir === 1 && Math.abs(p.y + p.h - prevBy) <= 3.5) ||
+              (p.gravityDir === -1 && Math.abs(p.y - (prevBy + TILE_SIZE)) <= 3.5));
+          if (standingOn) {
+            if (deltaX !== 0) {
+              p.x += deltaX;
+              const minRow = Math.floor((p.y + 1) / TILE_SIZE);
+              const maxRow = Math.floor((p.y + p.h - 1) / TILE_SIZE);
+              if (deltaX > 0) {
+                const rightCol = Math.floor((p.x + p.w) / TILE_SIZE);
+                for (let r = minRow; r <= maxRow; r++) {
+                  if (this.isCellSolid(rightCol, r)) {
+                    p.x = rightCol * TILE_SIZE - p.w;
+                    break;
+                  }
+                }
+              } else {
+                const leftCol = Math.floor(p.x / TILE_SIZE);
+                for (let r = minRow; r <= maxRow; r++) {
+                  if (this.isCellSolid(leftCol, r)) {
+                    p.x = (leftCol + 1) * TILE_SIZE;
+                    break;
+                  }
+                }
+              }
             }
-            if (ch.crushPlayer && this.isPlayerInsideStaticSolid()) {
-              this.killPlayer('crush', events);
-              return true;
+            if (deltaY !== 0) {
+              p.y += deltaY;
+              const minCol = Math.floor((p.x + 1) / TILE_SIZE);
+              const maxCol = Math.floor((p.x + p.w - 1) / TILE_SIZE);
+              if (deltaY > 0) {
+                const bottomRow = Math.floor((p.y + p.h) / TILE_SIZE);
+                for (let c = minCol; c <= maxCol; c++) {
+                  if (this.isCellSolid(c, bottomRow)) {
+                    p.y = bottomRow * TILE_SIZE - p.h;
+                    break;
+                  }
+                }
+              } else {
+                const topRow = Math.floor(p.y / TILE_SIZE);
+                for (let c = minCol; c <= maxCol; c++) {
+                  if (this.isCellSolid(c, topRow)) {
+                    p.y = (topRow + 1) * TILE_SIZE;
+                    break;
+                  }
+                }
+              }
+            }
+            carried = true;
+            break;
+          }
+        }
+
+        // Push player if moving wall/ceiling slides into them; crush if squeezed into static solid!
+        if (!carried) {
+          for (const ct of ch.tiles) {
+            if (!this.isChunkTileSolid(ct.tile)) continue;
+            const bx = ch.x + ct.dx * TILE_SIZE;
+            const by = ch.y + ct.dy * TILE_SIZE;
+            if (this.rectsOverlap(p.x, p.y, p.w, p.h, bx, by, TILE_SIZE, TILE_SIZE)) {
+              if (Math.abs(deltaX) >= Math.abs(deltaY)) {
+                p.x = deltaX >= 0 ? bx + TILE_SIZE : bx - p.w;
+              } else {
+                p.y = deltaY >= 0 ? by + TILE_SIZE : by - p.h;
+              }
+                if (ch.crushPlayer && this.isPlayerInsideSolidOrOtherChunk(ch.id)) {
+                  this.killPlayer('crush', events);
+                  return true;
+                }
+              }
             }
           }
         }
+        return false;
       }
-    }
-    return false;
-  }
 
-  private isPlayerInsideStaticSolid(): boolean {
+  private isPlayerInsideSolidOrOtherChunk(excludeChunkId?: string): boolean {
     const p = this.player;
     const minCol = Math.floor((p.x + 3) / TILE_SIZE);
     const maxCol = Math.floor((p.x + p.w - 3) / TILE_SIZE);
@@ -1443,6 +1545,28 @@ export class Simulation {
     for (let r = minRow; r <= maxRow; r++) {
       for (let c = minCol; c <= maxCol; c++) {
         if (this.isCellSolid(c, r)) return true;
+      }
+    }
+    for (const other of this.movingChunks) {
+      if (excludeChunkId !== undefined && other.id === excludeChunkId) continue;
+      for (const oct of other.tiles) {
+        if (!this.isChunkTileSolid(oct.tile)) continue;
+        const obx = other.x + oct.dx * TILE_SIZE;
+        const oby = other.y + oct.dy * TILE_SIZE;
+        if (
+          this.rectsOverlap(
+            p.x + 3,
+            p.y + 3,
+            p.w - 6,
+            p.h - 6,
+            obx,
+            oby,
+            TILE_SIZE,
+            TILE_SIZE,
+          )
+        ) {
+          return true;
+        }
       }
     }
     return false;
@@ -1731,6 +1855,8 @@ export class Simulation {
     const p = this.player;
     if (act.type === 'shift_rect') {
       const captured: MovingChunkTile[] = [];
+      const toClear: number[] = [];
+      // Pass 1: Read all tiles & capture oriented spike directions BEFORE clearing any cells!
       for (let dy = 0; dy < act.h; dy++) {
         for (let dx = 0; dx < act.w; dx++) {
           const c = act.col + dx;
@@ -1739,16 +1865,51 @@ export class Simulation {
           const idx = tileIndex(c, r, this.cols);
           const t = this.tiles[idx];
           if (t !== Tile.EMPTY) {
-            captured.push({ dx, dy, tile: t });
-            this.tiles[idx] = Tile.EMPTY;
+            const spikeDir =
+              t === Tile.SPIKE
+                ? getSpikeDir4(this.tiles, c, r, this.cols, this.rows)
+                : undefined;
+            captured.push({ dx, dy, tile: t, spikeDir });
+            toClear.push(idx);
           }
         }
+      }
+      // Pass 2: Clear captured cells from static grid
+      for (const idx of toClear) {
+        this.tiles[idx] = Tile.EMPTY;
       }
       if (captured.length > 0) {
         const startX = act.col * TILE_SIZE;
         const startY = act.row * TILE_SIZE;
-        const targetX = (act.col + act.dxCols) * TILE_SIZE;
-        const targetY = (act.row + (act.dyRows ?? 0)) * TILE_SIZE;
+        const segments: MovingChunkSegment[] = [];
+        if (act.waypoints && act.waypoints.length > 0) {
+          let prevX = startX;
+          let prevY = startY;
+          for (const wp of act.waypoints) {
+            const nextX = (act.col + wp.dxCols) * TILE_SIZE;
+            const nextY = (act.row + (wp.dyRows ?? 0)) * TILE_SIZE;
+            segments.push({
+              fromX: prevX,
+              fromY: prevY,
+              toX: nextX,
+              toY: nextY,
+              durationTicks: Math.max(1, wp.durationTicks),
+              pauseTicks: Math.max(0, wp.pauseTicks ?? 0),
+            });
+            prevX = nextX;
+            prevY = nextY;
+          }
+        } else {
+          segments.push({
+            fromX: startX,
+            fromY: startY,
+            toX: (act.col + act.dxCols) * TILE_SIZE,
+            toY: (act.row + (act.dyRows ?? 0)) * TILE_SIZE,
+            durationTicks: Math.max(1, act.durationTicks),
+            pauseTicks: 0,
+          });
+        }
+        const finalSeg = segments[segments.length - 1];
         this.movingChunks.push({
           id: ev.id,
           tiles: captured,
@@ -1760,10 +1921,16 @@ export class Simulation {
           y: startY,
           prevX: startX,
           prevY: startY,
-          targetX,
-          targetY,
+          targetX: finalSeg.toX,
+          targetY: finalSeg.toY,
           ticks: 0,
-          durationTicks: Math.max(1, act.durationTicks),
+          durationTicks: segments[0].durationTicks,
+          easing: act.easing ?? 'easeOut',
+          loop: act.loop ?? 'once',
+          segments,
+          segmentIndex: 0,
+          segmentDir: 1,
+          pauseRemaining: 0,
           done: false,
           crushPlayer: Boolean(act.crushPlayer),
         });
@@ -1932,21 +2099,48 @@ export class Simulation {
       }
     }
 
-    // Spikes inside Moving Chunks
+    // Spikes inside Moving Chunks (oriented pixel-accurate hitboxes for floor, ceiling & wall spikes!)
     for (const ch of this.movingChunks) {
       for (const ct of ch.tiles) {
         if (ct.tile !== Tile.SPIKE) continue;
-        const sx = ch.x + ct.dx * TILE_SIZE + 8;
-        const sy = ch.y + ct.dy * TILE_SIZE + TILE_SIZE - 20;
-        if (this.rectsOverlap(p.x + 2, p.y + 2, p.w - 4, p.h - 4, sx, sy, TILE_SIZE - 16, 20)) {
-          this.killPlayer('spike', events);
-          return true;
+          const dir: SpikeDir = ct.spikeDir ?? 'up';
+          const tx = ch.x + ct.dx * TILE_SIZE;
+          const ty = ch.y + ct.dy * TILE_SIZE;
+          let sx: number;
+          let sy: number;
+          let sw: number;
+          let sh: number;
+          if (dir === 'up') {
+            sx = tx + 8;
+            sy = ty + TILE_SIZE - 20;
+            sw = TILE_SIZE - 16;
+            sh = 20;
+          } else if (dir === 'down') {
+            sx = tx + 8;
+            sy = ty;
+            sw = TILE_SIZE - 16;
+            sh = 20;
+          } else if (dir === 'right') {
+            sx = tx;
+            sy = ty + 8;
+            sw = 20;
+            sh = TILE_SIZE - 16;
+          } else {
+            // 'left'
+            sx = tx + TILE_SIZE - 20;
+            sy = ty + 8;
+            sw = 20;
+            sh = TILE_SIZE - 16;
+          }
+          if (this.rectsOverlap(p.x + 2, p.y + 2, p.w - 4, p.h - 4, sx, sy, sw, sh)) {
+            this.killPlayer('spike', events);
+            return true;
+          }
         }
       }
-    }
 
-    return false;
-  }
+      return false;
+    }
 
   private finishVictory(doorX: number, doorY: number, ceilingMounted: boolean, events: SimEvent[]): boolean {
     const p = this.player;

@@ -400,4 +400,251 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
       'computeConcealedPitCells must require a real Tile.SPIKE below before drawing concealed pit masonry',
     );
   });
+
+  it('supports linear, easeOut, and easeIn easing modes on shift_rect movingChunks', () => {
+    const makeEasingRoom = (easing: 'linear' | 'easeOut' | 'easeIn') =>
+      makeWideRoom(
+        `test-easing-${easing}`,
+        [
+          '##############',
+          '#............#',
+          '#...#........#',
+          '#............#',
+          '#............#',
+          '#............#',
+          '#S..........E#',
+          '##############',
+          '##############',
+        ],
+        [
+          {
+            id: `shift-${easing}`,
+            trigger: { type: 'enter_zone', minCol: 1, maxCol: 2 },
+            action: {
+              type: 'shift_rect',
+              col: 4,
+              row: 2,
+              w: 1,
+              h: 1,
+              dxCols: 4,
+              durationTicks: 20,
+              easing,
+            },
+          },
+        ],
+      );
+
+    const simLin = new Simulation(makeEasingRoom('linear'));
+    const simOut = new Simulation(makeEasingRoom('easeOut'));
+    const simIn = new Simulation(makeEasingRoom('easeIn'));
+
+    // Tick 1 triggers the event; 10 more ticks reaches exact midpoint (10/20 = 0.5)
+    for (let t = 0; t < 11; t++) {
+      simLin.step(0);
+      simOut.step(0);
+      simIn.step(0);
+    }
+
+    const linX = simLin.movingChunks[0].x;
+    const outX = simOut.movingChunks[0].x;
+    const inX = simIn.movingChunks[0].x;
+    assert.ok(Math.abs(linX - 6 * TILE_SIZE) < 0.01, `Linear midpoint should be 6 tiles, got ${linX / TILE_SIZE}`);
+    assert.ok(outX > linX + 20, `easeOut should lead linear at midpoint (${outX} vs ${linX})`);
+    assert.ok(inX < linX - 20, `easeIn should lag linear at midpoint (${inX} vs ${linX})`);
+  });
+
+  it('supports multi-step waypoints with pauseTicks and pingpong loops on movingChunks', () => {
+    const room = makeWideRoom(
+      'test-waypoints-pingpong',
+      [
+        '##############',
+        '#............#',
+        '#...#........#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S..........E#',
+        '##############',
+        '##############',
+      ],
+      [
+        {
+          id: 'patrol-block',
+          trigger: { type: 'enter_zone', minCol: 1, maxCol: 2 },
+          action: {
+            type: 'shift_rect',
+            col: 4,
+            row: 2,
+            w: 1,
+            h: 1,
+            dxCols: 0,
+            durationTicks: 10,
+            easing: 'linear',
+            loop: 'pingpong',
+            waypoints: [
+              { dxCols: 2, durationTicks: 10, pauseTicks: 5 },
+              { dxCols: 2, dyRows: 2, durationTicks: 10, pauseTicks: 4 },
+            ],
+          },
+        },
+      ],
+    );
+
+    const sim = new Simulation(room);
+    // Tick 1 triggers; ticks 2..11 move to (6,2)
+    for (let t = 0; t < 11; t++) sim.step(0);
+    const ch = sim.movingChunks[0];
+    assert.ok(Math.abs(ch.x - 6 * TILE_SIZE) < 0.01 && Math.abs(ch.y - 2 * TILE_SIZE) < 0.01);
+
+    // Pause for 5 ticks at (6,2)
+    for (let t = 0; t < 5; t++) sim.step(0);
+    assert.ok(Math.abs(ch.x - 6 * TILE_SIZE) < 0.01 && Math.abs(ch.y - 2 * TILE_SIZE) < 0.01);
+
+    // Move 10 ticks to (6,4)
+    for (let t = 0; t < 10; t++) sim.step(0);
+    assert.ok(Math.abs(ch.x - 6 * TILE_SIZE) < 0.01 && Math.abs(ch.y - 4 * TILE_SIZE) < 0.01);
+    assert.equal(ch.done, false, 'pingpong chunk must stay active');
+
+    // Pause 4 ticks at (6,4), then reverse 10 ticks back to (6,2), pause 5, reverse 10 back to (4,2)
+    for (let t = 0; t < 4 + 10 + 5 + 10; t++) sim.step(0);
+    assert.ok(
+      Math.abs(ch.x - 4 * TILE_SIZE) < 0.01 && Math.abs(ch.y - 2 * TILE_SIZE) < 0.01,
+      `pingpong should return cleanly to origin (4,2), got (${ch.x / TILE_SIZE}, ${ch.y / TILE_SIZE})`,
+    );
+    assert.equal(ch.done, false);
+  });
+
+  it('crushes player cleanly between two closing movingChunks without clipping', () => {
+    const room = makeWideRoom(
+      'test-chunk-vs-chunk-crush',
+      [
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '##..........##',
+        '##..........##',
+        '##....S.....##',
+        '##############',
+        '##############',
+      ],
+      [
+        {
+          id: 'left-wall',
+          trigger: { type: 'enter_zone', minCol: 5, maxCol: 7 },
+          action: {
+            type: 'shift_rect',
+            col: 1,
+            row: 4,
+            w: 1,
+            h: 3,
+            dxCols: 6,
+            durationTicks: 30,
+            easing: 'linear',
+            crushPlayer: true,
+          },
+        },
+        {
+          id: 'right-wall',
+          trigger: { type: 'enter_zone', minCol: 5, maxCol: 7 },
+          action: {
+            type: 'shift_rect',
+            col: 12,
+            row: 4,
+            w: 1,
+            h: 3,
+            dxCols: -6,
+            durationTicks: 30,
+            easing: 'linear',
+            crushPlayer: true,
+          },
+        },
+      ],
+    );
+
+    const sim = new Simulation(room);
+    for (let t = 0; t < 50 && sim.status === 'playing'; t++) {
+      sim.step(0);
+    }
+    assert.equal(sim.status, 'dead', 'Two closing moving walls must crush the player');
+    assert.equal(sim.player.deathCause, 'crush');
+  });
+
+  it('captures 4-way spikeDir BEFORE clearing cells and uses oriented hitboxes for moving spikes', () => {
+    // Ceiling spike at (5,1) points DOWN; left-wall spike at (2,4) points RIGHT; right-wall spike at (11,4) points LEFT
+    const room = makeWideRoom(
+      'test-oriented-moving-spikes',
+      [
+        '##############',
+        '#....^.......#',
+        '#............#',
+        '#............#',
+        '##^........^##',
+        '#............#',
+        '#..S........E#',
+        '##############',
+        '##############',
+      ],
+      [
+        {
+          id: 'ceil-spike-slide',
+          trigger: { type: 'enter_zone', minCol: 2, maxCol: 4 },
+          action: {
+            type: 'shift_rect',
+            col: 5,
+            row: 1,
+            w: 1,
+            h: 1,
+            dxCols: -2,
+            dyRows: 4,
+            durationTicks: 10,
+            easing: 'linear',
+          },
+        },
+        {
+          id: 'wall-spike-slide',
+          trigger: { type: 'enter_zone', minCol: 2, maxCol: 4 },
+          action: {
+            type: 'shift_rect',
+            col: 1,
+            row: 4,
+            w: 2,
+            h: 1,
+            dxCols: 3,
+            durationTicks: 20,
+            easing: 'linear',
+          },
+        },
+        {
+          id: 'right-wall-spike-slide',
+          trigger: { type: 'enter_zone', minCol: 2, maxCol: 4 },
+          action: {
+            type: 'shift_rect',
+            col: 11,
+            row: 4,
+            w: 2,
+            h: 1,
+            dxCols: -3,
+            durationTicks: 20,
+            easing: 'linear',
+          },
+        },
+      ],
+    );
+
+    const sim = new Simulation(room);
+    sim.step(0); // Triggers all 3 events
+    assert.equal(sim.movingChunks.length, 3);
+    const ceilSpike = sim.movingChunks[0].tiles.find((t) => t.tile === Tile.SPIKE);
+    const rightPointingSpike = sim.movingChunks[1].tiles.find((t) => t.tile === Tile.SPIKE);
+    const leftPointingSpike = sim.movingChunks[2].tiles.find((t) => t.tile === Tile.SPIKE);
+    assert.equal(ceilSpike?.spikeDir, 'down');
+    assert.equal(rightPointingSpike?.spikeDir, 'right');
+    assert.equal(leftPointingSpike?.spikeDir, 'left');
+
+    // Let ceiling spike finish sliding to row 5 (above player's head on row 6).
+    // Because its hitbox is at the TOP of row 5 (dir='down', y..y+20), standing on row 6 must NOT die!
+    for (let t = 0; t < 15; t++) sim.step(0);
+    assert.equal(sim.status, 'playing', 'Downward ceiling spike at top of row 5 must not hit standing player on row 6');
+  });
 });

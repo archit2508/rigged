@@ -206,6 +206,17 @@ export type RoomEventTrigger =
   | { type: 'on_jump'; count?: number; minCol?: number; maxCol?: number }
   | { type: 'after_event'; eventId: string; delayTicks: number };
 
+export type ShiftEasing = 'easeOut' | 'linear' | 'easeIn';
+export type ShiftLoopMode = 'once' | 'pingpong';
+export type SpikeDir = 'up' | 'down' | 'left' | 'right';
+
+export interface ShiftWaypoint {
+  dxCols: number;
+  dyRows?: number;
+  durationTicks: number;
+  pauseTicks?: number;
+}
+
 export type RoomEventAction =
   | {
       type: 'shift_rect';
@@ -216,6 +227,9 @@ export type RoomEventAction =
       dxCols: number;
       dyRows?: number;
       durationTicks: number;
+      easing?: ShiftEasing;
+      waypoints?: readonly ShiftWaypoint[];
+      loop?: ShiftLoopMode;
       crushPlayer?: boolean;
       label?: string;
     }

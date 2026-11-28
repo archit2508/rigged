@@ -7,6 +7,7 @@ import {
   WORLD_WIDTH,
   type DeathSplat,
   type SimEvent,
+  type SpikeDir,
   type TileType,
 } from './types.ts';
 import {
@@ -1391,9 +1392,18 @@ export class GameRenderer {
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
-    dir: 'up' | 'down',
+    dir: SpikeDir,
   ): void {
     ctx.save();
+    let drawDir: 'up' | 'down' = dir === 'down' ? 'down' : 'up';
+    if (dir === 'right' || dir === 'left') {
+      const cx = x + TILE_SIZE * 0.5;
+      const cy = y + TILE_SIZE * 0.5;
+      ctx.translate(cx, cy);
+      ctx.rotate(dir === 'right' ? Math.PI * 0.5 : -Math.PI * 0.5);
+      ctx.translate(-cx, -cy);
+      drawDir = 'up';
+    }
     const count = 3;
     const w = TILE_SIZE / count;
     const h = 21;
@@ -1401,8 +1411,8 @@ export class GameRenderer {
     for (let i = 0; i < count; i++) {
       const sx = x + i * w;
       const tipX = sx + w * 0.5;
-      const baseY = dir === 'up' ? y + TILE_SIZE : y;
-      const tipY = dir === 'up' ? y + TILE_SIZE - h : y + h;
+      const baseY = drawDir === 'up' ? y + TILE_SIZE : y;
+      const tipY = drawDir === 'up' ? y + TILE_SIZE - h : y + h;
 
       ctx.fillStyle = this.palette.spikeMetal;
       ctx.beginPath();
@@ -1422,9 +1432,9 @@ export class GameRenderer {
 
       ctx.fillStyle = this.palette.spikeTip;
       ctx.beginPath();
-      ctx.moveTo(tipX - 3.2, dir === 'up' ? tipY + 7 : tipY - 7);
+      ctx.moveTo(tipX - 3.2, drawDir === 'up' ? tipY + 7 : tipY - 7);
       ctx.lineTo(tipX, tipY);
-      ctx.lineTo(tipX + 3.2, dir === 'up' ? tipY + 7 : tipY - 7);
+      ctx.lineTo(tipX + 3.2, drawDir === 'up' ? tipY + 7 : tipY - 7);
       ctx.closePath();
       ctx.fill();
 
@@ -2024,7 +2034,7 @@ export class GameRenderer {
       const x = rx + ct.dx * TILE_SIZE;
       const y = ry + ct.dy * TILE_SIZE;
       if (ct.tile === Tile.SPIKE) {
-        this.drawStaticSpikes(ctx, x, y, 'up');
+        this.drawStaticSpikes(ctx, x, y, ct.spikeDir ?? 'up');
       } else if (ct.tile === Tile.EXIT) {
         this.drawExitDoor(ctx, x, y, time, false, 1, 0, false);
       } else if (tileSet.has(`${ct.dx},${ct.dy}`)) {
