@@ -134,11 +134,12 @@ export class SoundEngine {
     src.stop(now + duration + 0.015);
   }
 
-  playJump(gravityFlipped = false): void {
+  playJump(gravityFlipped = false, pitchMult = 1): void {
+    const m = Math.max(0.5, Math.min(2.2, pitchMult));
     if (gravityFlipped) {
-      this.playTone('triangle', 460, 240, 0.11, 0.14);
+      this.playTone('triangle', 460 * m, 240 * m, 0.11, 0.14);
     } else {
-      this.playTone('triangle', 220, 520, 0.11, 0.14);
+      this.playTone('triangle', 220 * m, 520 * m, 0.11, 0.14);
     }
   }
 
@@ -353,6 +354,42 @@ export class SoundEngine {
     this.playTone('sine', 180, 60, 0.06, 0.24, 0);
     this.playTone('triangle', bellHz, bellHz * 1.03, 0.16, 0.18, 0.005);
     this.playTone('sine', bellHz * 2, bellHz * 1.98, 0.14, 0.1, 0.01);
+  }
+
+  playSizeGrow(isMega = false): void {
+    // Pitch-down heavy inflate boom
+    this.playTone('sawtooth', isMega ? 260 : 320, isMega ? 62 : 90, isMega ? 0.28 : 0.2, 0.18, 0);
+    this.playTone('sine', 140, 52, 0.22, 0.22, 0.03);
+  }
+
+  playSizeShrink(): void {
+    // Squeaky cartoon pitch-up shrink whistle
+    this.playTone('triangle', 380, 1180, 0.16, 0.16, 0);
+    this.playTone('sine', 620, 1520, 0.12, 0.1, 0.03);
+  }
+
+  playSizeSike(): void {
+    // Record-scratch + evil mega-inflate boom!
+    this.playNoise(0.08, 2200, 0.18, 0);
+    this.playTone('sawtooth', 540, 70, 0.3, 0.22, 0.05);
+    this.playTone('square', 160, 48, 0.24, 0.18, 0.08);
+  }
+
+  playDoorTooBig(): void {
+    // Comedic buzzer / stuck squeak!
+    this.playTone('sawtooth', 165, 130, 0.1, 0.16, 0);
+    this.playTone('sawtooth', 145, 110, 0.14, 0.16, 0.09);
+  }
+
+  playCrackedFloorBreak(): void {
+    // Heavy stone crunch
+    this.playNoise(0.16, 650, 0.24, 0);
+    this.playTone('triangle', 150, 46, 0.18, 0.22, 0);
+  }
+
+  playWindWhoosh(): void {
+    // Breezy gust swoosh
+    this.playNoise(0.22, 1350, 0.14, 0);
   }
 
   playClick(): void {

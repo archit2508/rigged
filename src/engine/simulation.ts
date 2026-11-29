@@ -9,6 +9,7 @@ import {
   Tile,
   type CheckpointSnapshot,
   type DeathCause,
+  type PlayerSizeMode,
   type RoomData,
   type RoomEvent,
   type ShiftEasing,
@@ -49,10 +50,28 @@ import {
   type PinballTrailDot,
 } from './traps/hyperBumperTrap.ts';
 
+import {
+  PLAYER_SIZE_TABLE,
+  createCrackedFloorStates,
+  createSizeRayStates,
+  createWindFanStates,
+  stepCrackedFloors,
+  stepSizeRays,
+  stepWindFans,
+  type CrackedFloorState,
+  type SizeRayState,
+  type WindFanState,
+} from './traps/sizeRayTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
 export type { HyperBumperState, PinballTrailDot } from './traps/hyperBumperTrap.ts';
+export type {
+  CrackedFloorState,
+  SizeRayState,
+  WindFanState,
+} from './traps/sizeRayTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -124,6 +143,9 @@ export interface PlayerState {
   pinballCombo: number;
   pinballFloatTicks: number;
   pinballTrail: PinballTrailDot[];
+  sizeMode: PlayerSizeMode;
+  doorRejectCooldown: number;
+  sizeAnimScale: number;
   alive: boolean;
   won: boolean;
   deathCause?: DeathCause;
@@ -460,6 +482,9 @@ export class Simulation {
   tetherAnchors: TetherAnchorState[] = [];
   tetherScissors: TetherScissorsState[] = [];
   hyperBumpers: HyperBumperState[] = [];
+  sizeRays: SizeRayState[] = [];
+  windFans: WindFanState[] = [];
+  crackedFloors: CrackedFloorState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -521,17 +546,23 @@ export class Simulation {
   private createInitialPlayer(): PlayerState {
     const spawn = this.findSpawnPoint();
     const snap = this.initialCheckpointSnapshot;
+    const sizeMode: PlayerSizeMode = snap?.sizeMode ?? 'normal';
+    const spec = PLAYER_SIZE_TABLE[sizeMode];
+    const gravityDir: 1 | -1 = snap?.gravityDir ?? 1;
+    const spawnCx = spawn.x + PLAYER_W * 0.5;
+    const spawnX = spawnCx - spec.w * 0.5;
+    const spawnY = gravityDir === 1 ? spawn.y + PLAYER_H - spec.h : spawn.y;
     return {
-      x: spawn.x,
-      y: spawn.y,
-      prevX: spawn.x,
-      prevY: spawn.y,
+      x: spawnX,
+      y: spawnY,
+      prevX: spawnX,
+      prevY: spawnY,
       vx: 0,
       vy: 0,
-      w: PLAYER_W,
-      h: PLAYER_H,
+      w: spec.w,
+      h: spec.h,
       facing: 1,
-      gravityDir: snap?.gravityDir ?? 1,
+      gravityDir,
       onGround: false,
       coyoteTimer: 0,
       jumpBufferTimer: 0,
@@ -554,6 +585,9 @@ export class Simulation {
       pinballCombo: 0,
       pinballFloatTicks: 0,
       pinballTrail: [],
+      sizeMode,
+      doorRejectCooldown: 0,
+      sizeAnimScale: spec.visualScale,
       alive: true,
       won: false,
     };
@@ -578,6 +612,9 @@ export class Simulation {
     this.tetherAnchors = createTetherAnchorStates(this.room.tethers);
     this.tetherScissors = createTetherScissorsStates(this.room.scissors);
     this.hyperBumpers = createHyperBumperStates(this.room.bumpers);
+    this.sizeRays = createSizeRayStates(this.room.sizeRays);
+    this.windFans = createWindFanStates(this.room.windFans);
+    this.crackedFloors = createCrackedFloorStates(this.room.crackedFloors);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -790,11 +827,15 @@ export class Simulation {
       }
     }
 
-    // 3. Snappy horizontal acceleration / turn / stop (respects Reverse Controls & Speed Scale!)
+    if (p.doorRejectCooldown > 0) p.doorRejectCooldown--;
+    const sizeSpec = PLAYER_SIZE_TABLE[p.sizeMode];
+    p.sizeAnimScale += (sizeSpec.visualScale - p.sizeAnimScale) * 0.25;
+
+    // 3. Snappy horizontal acceleration / turn / stop (respects Reverse Controls, Speed Scale & Size!)
     const rawMoveDir = (right ? 1 : 0) - (left ? 1 : 0);
     const moveDir =
       p.controlLockTicks > 0 ? 0 : p.controlsReversed ? -rawMoveDir : rawMoveDir;
-    const maxRunSpeed = MAX_RUN_SPEED * p.speedScale;
+    const maxRunSpeed = MAX_RUN_SPEED * p.speedScale * sizeSpec.speedMult;
     if (moveDir !== 0) {
       p.facing = moveDir as 1 | -1;
       const reversing = p.vx !== 0 && Math.sign(p.vx) !== moveDir;
@@ -822,10 +863,18 @@ export class Simulation {
     // 3b. Bungee Tether 2-Phase Deterministic Elastic Physics (continuous reel-back + YOINK!! snap)
     applyTetherElasticPhysics(this.tetherAnchors, p, this.tick, events, moveDir);
 
+    // 3c. Wall Wind Fan gusts (blasts tiny hero backward, gently nudges normal, ignored by giant/mega!)
+    stepWindFans({
+      fans: this.windFans,
+      p,
+      tick: this.tick,
+      events,
+    });
+
     // 4. Execute buffered jump if grounded or within coyote window
     let jumpedThisTick = false;
     if (p.jumpBufferTimer > 0 && p.coyoteTimer > 0 && p.controlLockTicks === 0) {
-      p.vy = -JUMP_SPEED * p.jumpScale * p.gravityDir;
+      p.vy = -JUMP_SPEED * p.jumpScale * sizeSpec.jumpMult * p.gravityDir;
       p.onGround = false;
       p.coyoteTimer = 0;
       p.jumpBufferTimer = 0;
@@ -897,6 +946,24 @@ export class Simulation {
       p,
       events,
     });
+    stepCrackedFloors({
+      floors: this.crackedFloors,
+      tiles: this.tiles,
+      cols: this.cols,
+      p,
+      events,
+      onTileMutated: () => {
+        this.tileMutationVersion++;
+      },
+    });
+    stepSizeRays({
+      rays: this.sizeRays,
+      p,
+      applySize: (target, isSike, rx, ry) => {
+        this.applyPlayerSize(target, isSike, rx, ry, events);
+      },
+    });
+    if (!p.alive) return events;
 
     // Trigger split-second O_O panic expression whenever ANY nearby trap activates!
     this.triggerPanicFromEvents(events);
@@ -1682,6 +1749,7 @@ export class Simulation {
           jumpScale: p.jumpScale,
           speedScale: p.speedScale,
           physicsModTicks: p.physicsModTicks,
+          sizeMode: p.sizeMode,
         };
         this.activeCheckpoint = { col: cp.col, row: cp.row };
         this.activeCheckpointSnapshot = snapshot;
@@ -2338,6 +2406,119 @@ export class Simulation {
     return true;
   }
 
+  private isPlayerInsideStaticSolid(): boolean {
+    const p = this.player;
+    const minCol = Math.floor((p.x + 1) / TILE_SIZE);
+    const maxCol = Math.floor((p.x + p.w - 1) / TILE_SIZE);
+    const minRow = Math.floor((p.y + 1) / TILE_SIZE);
+    const maxRow = Math.floor((p.y + p.h - 1) / TILE_SIZE);
+    for (let row = minRow; row <= maxRow; row++) {
+      for (let col = minCol; col <= maxCol; col++) {
+        if (!isInBounds(col, row, this.cols, this.rows)) return true;
+        if (this.isChunkTileSolid(this.tiles[tileIndex(col, row, this.cols)])) return true;
+      }
+    }
+    return false;
+  }
+
+  private applyPlayerSize(
+    targetMode: PlayerSizeMode,
+    isSike: boolean,
+    rayX: number,
+    rayY: number,
+    events: SimEvent[],
+  ): void {
+    const p = this.player;
+    const prevMode = p.sizeMode;
+    const spec = PLAYER_SIZE_TABLE[targetMode];
+    const cx = p.x + p.w * 0.5;
+    const bottom = p.y + p.h;
+    const top = p.y;
+
+    p.sizeMode = targetMode;
+    p.w = spec.w;
+    p.h = spec.h;
+    p.x = cx - p.w * 0.5;
+    p.y = p.gravityDir === 1 ? bottom - p.h : top;
+
+    // Clamp within room bounds
+    p.x = Math.max(0, Math.min(this.worldWidth - p.w, p.x));
+    p.y = Math.max(0, Math.min(this.worldHeight - p.h, p.y));
+
+    // Safe nudge out of any overlapping static solid (up to 24px horiz, 32px vert)
+    if (this.isPlayerInsideStaticSolid()) {
+      const baseX = p.x;
+      const baseY = p.y;
+      let resolved = false;
+      for (let d = 2; d <= 24 && !resolved; d += 2) {
+        p.x = Math.max(0, Math.min(this.worldWidth - p.w, baseX - d));
+        if (!this.isPlayerInsideStaticSolid()) {
+          resolved = true;
+          break;
+        }
+        p.x = Math.max(0, Math.min(this.worldWidth - p.w, baseX + d));
+        if (!this.isPlayerInsideStaticSolid()) {
+          resolved = true;
+          break;
+        }
+      }
+      if (!resolved) {
+        p.x = baseX;
+        for (let d = 2; d <= 32 && !resolved; d += 2) {
+          p.y = Math.max(0, Math.min(this.worldHeight - p.h, baseY - d));
+          if (!this.isPlayerInsideStaticSolid()) {
+            resolved = true;
+            break;
+          }
+          p.y = Math.max(0, Math.min(this.worldHeight - p.h, baseY + d));
+          if (!this.isPlayerInsideStaticSolid()) {
+            resolved = true;
+            break;
+          }
+        }
+        if (!resolved) p.y = baseY;
+      }
+    }
+
+    p.prevX = p.x;
+    p.prevY = p.y;
+
+    events.push({
+      type: 'size_change',
+      x: rayX,
+      y: rayY,
+      from: prevMode,
+      to: targetMode,
+      isSike,
+    });
+
+    if (this.isPlayerInsideStaticSolid()) {
+      this.killPlayer('size_crush', events);
+    }
+  }
+
+  private tryRejectTooBigDoor(
+    doorX: number,
+    doorY: number,
+    events: SimEvent[],
+  ): boolean {
+    const p = this.player;
+    if (p.w < 40 && p.h < 46) return false;
+    const doorCenterX = doorX + TILE_SIZE * 0.5;
+    const doorCenterY = doorY + TILE_SIZE * 0.5;
+    if (p.doorRejectCooldown === 0) {
+      const pushDir = p.x + p.w * 0.5 < doorCenterX ? -1 : 1;
+      p.vx = pushDir * 190;
+      p.vy = -140 * p.gravityDir;
+      p.onGround = false;
+      p.doorRejectCooldown = 20;
+      p.panic = true;
+      p.panicTicks = Math.max(p.panicTicks, 24);
+      events.push({ type: 'door_too_big', x: doorCenterX, y: doorCenterY });
+    }
+    return true;
+  }
+
   private checkVictory(events: SimEvent[]): boolean {
     const p = this.player;
     for (let row = 0; row < this.rows; row++) {
@@ -2346,6 +2527,9 @@ export class Simulation {
           const dx = col * TILE_SIZE + 8;
           const dy = row * TILE_SIZE + 4;
           if (this.rectsOverlap(p.x, p.y, p.w, p.h, dx, dy, TILE_SIZE - 16, TILE_SIZE - 4)) {
+            if (this.tryRejectTooBigDoor(col * TILE_SIZE, row * TILE_SIZE, events)) {
+              return false;
+            }
             return this.finishVictory(
               col * TILE_SIZE,
               row * TILE_SIZE,
@@ -2371,6 +2555,9 @@ export class Simulation {
           TILE_SIZE - 4,
         )
       ) {
+        if (this.tryRejectTooBigDoor(door.x, door.y, events)) {
+          return false;
+        }
         return this.finishVictory(door.x, door.y, door.ceilingMounted, events);
       }
     }

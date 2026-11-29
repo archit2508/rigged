@@ -199,6 +199,7 @@ export type DeathCause =
   | 'crush'
   | 'fake_exit'
   | 'shrink_ring'
+  | 'size_crush'
   | 'pit'
   | 'void';
 
@@ -361,6 +362,36 @@ export interface RoomEvent {
   action: RoomEventAction;
 }
 
+export type PlayerSizeMode = 'tiny' | 'normal' | 'giant' | 'mega';
+
+export interface SizeRayDef {
+  id: string;
+  col: number;
+  topRow: number;
+  bottomRow: number;
+  mode: 'grow' | 'shrink' | 'normal' | 'lying_shrink';
+  exactTarget?: PlayerSizeMode; // Optional direct target size (e.g. 'tiny' or 'normal')
+  stealth?: boolean;
+}
+
+export interface WindFanDef {
+  id: string;
+  col: number;
+  row: number;
+  dir: -1 | 1; // -1 blows left, 1 blows right
+  rangeCols?: number; // Default 8
+  heightRows?: number; // Default 1
+  strengthPx?: number; // Default 440
+  pulseOnTicks?: number;
+  pulseOffTicks?: number;
+}
+
+export interface CrackedFloorDef {
+  col: number;
+  row: number;
+  disguised?: boolean;
+}
+
 export interface RoomData {
   id: string;
   name: string;
@@ -374,6 +405,9 @@ export interface RoomData {
   tethers?: readonly TetherAnchorDef[]; // Optional Bungee Tether anchors
   scissors?: readonly TetherScissorsDef[]; // Optional Tether Scissors (✂ CUT) pickups
   bumpers?: readonly HyperBumperDef[]; // Optional Pinball Corner Bumpers (HYPER_BUMPER)
+  sizeRays?: readonly SizeRayDef[]; // Optional Giant / Tiny laser rays
+  windFans?: readonly WindFanDef[]; // Optional wall-mounted wind fans
+  crackedFloors?: readonly CrackedFloorDef[]; // Optional heavy-breakable floor bricks
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -429,6 +463,7 @@ export interface CheckpointSnapshot {
   jumpScale: number;
   speedScale: number;
   physicsModTicks: number;
+  sizeMode?: PlayerSizeMode;
 }
 
 export type SimEvent =
@@ -472,4 +507,15 @@ export type SimEvent =
     combo: number;
     points: number;
     disguisedReveal: boolean;
-  };
+  }
+  | {
+    type: 'size_change';
+    x: number;
+    y: number;
+    from: PlayerSizeMode;
+    to: PlayerSizeMode;
+    isSike: boolean;
+  }
+  | { type: 'door_too_big'; x: number; y: number }
+  | { type: 'wind_gust'; x: number; y: number; dir: -1 | 1; tinyBlown: boolean }
+  | { type: 'cracked_floor_break'; col: number; row: number; x: number; y: number };

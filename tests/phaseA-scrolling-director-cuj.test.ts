@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, PINBALL_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, SIZE_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -1025,7 +1025,33 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     );
   });
 
-  it('Pinball Corner Bumper (HYPER_BUMPER) executes 3-bumper sniper chain, Disguised Doorstep reveal, and full 26x9 Showcase clear', () => {
+  it('Pinball Corner Bumper (HYPER_BUMPER) executes 3-bumper sniper chain, Disguised Doorstep reveal, and full 26x9 clear', () => {
+    const PINBALL_SHOWCASE_ROOM: RoomData = {
+      id: 'test-pinball-inline',
+      name: 'PINBALL TEST',
+      cols: 26,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##########################',
+        '#........................#',
+        '#........................#',
+        '#........................#',
+        '#........................#',
+        '#........................#',
+        '#S...........C.........E.#',
+        '##########^###^#.###.#####',
+        '##########################',
+      ]),
+      bumpers: [
+        { id: 'pb-b1-1', col: 5, row: 6, radiusPx: 20, launchSpeed: 740, aimTarget: { col: 7, row: 2 } },
+        { id: 'pb-b1-2', col: 7, row: 2, radiusPx: 24, launchSpeed: 740, aimTarget: { col: 11, row: 3 } },
+        { id: 'pb-b1-3', col: 11, row: 3, radiusPx: 24, launchSpeed: 740, aimTarget: { col: 10, row: 7 }, smugFace: true },
+        { id: 'pb-b2-pit1', col: 16, row: 7, radiusPx: 22, launchSpeed: 420, aimTarget: { col: 14, row: 5 } },
+        { id: 'pb-b2-pit2', col: 20, row: 7, radiusPx: 22, launchSpeed: 740, aimTarget: { col: 16, row: 5 } },
+        { id: 'pb-b2-doorstep', col: 22, row: 7, radiusPx: 24, launchSpeed: 840, disguised: true, smugFace: true, aimTarget: { col: 16, row: 5 } },
+      ],
+    };
+
     // 1. Beat 1: Walking into Bumper #1 at (5,6) triggers 3-bumper COMBO x3!! sniper chain into single spike at (10,7)
     const simChain = new Simulation(PINBALL_SHOWCASE_ROOM);
     let maxCombo = 0;
@@ -1127,6 +1153,130 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
       simWin.status,
       'won',
       `PINBALL_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)})`,
+    );
+  });
+
+  it('Giant/Tiny Ray (SIZE_RAY) + Wind Fan + Cracked Floor handles SIKE!! MEGA!!, TOO BIG!! door rejection, wind gusts, and full 28x9 Showcase clear', () => {
+    // 1. Beat 1: Unavoidable GROW ↑ at col 4 -> jumping into tempting Lying Shrink at col 8 triggers SIKE!! MEGA!! + shatters CRACKED_FLOOR!
+    const simSike = new Simulation(SIZE_SHOWCASE_ROOM);
+    let sawGrow = false;
+    let sawSike = false;
+    let sawCrackedBreak = false;
+    for (let t = 0; t < 160 && simSike.status === 'playing'; t++) {
+      const px = simSike.player.x / TILE_SIZE;
+      const mask = (sawSike ? 0 : INPUT_RIGHT) | (!sawSike && px >= 7.0 && px <= 8.2 ? INPUT_JUMP : 0);
+      for (const ev of simSike.step(mask)) {
+        if (ev.type === 'size_change' && ev.to === 'giant') sawGrow = true;
+        if (ev.type === 'size_change' && ev.isSike && ev.to === 'mega') sawSike = true;
+        if (ev.type === 'cracked_floor_break') sawCrackedBreak = true;
+      }
+    }
+    assert.ok(sawGrow, 'Crossing GROW ↑ ray at col 4 must inflate hero to giant');
+    assert.ok(sawSike, 'Jumping into lying_shrink at col 8 must trigger SIKE!! MEGA!!');
+    assert.ok(sawCrackedBreak, 'Mega hero landing on CRACKED_FLOOR must shatter bricks');
+    assert.equal(simSike.status, 'dead', 'Shattered CRACKED_FLOOR must drop mega hero into spikes');
+
+    // 1b. Beat 1 Clear Path: GROW ↑ at col 4 -> jump up at col 6 into real SHRINK (normal) -> walk safely under lying_shrink & across CRACKED_FLOOR to Checkpoint (13,6)!
+    const simB1Win = new Simulation(SIZE_SHOWCASE_ROOM);
+    let reachedB1Cp = false;
+    for (let t = 0; t < 240 && simB1Win.status === 'playing' && !reachedB1Cp; t++) {
+      const px = simB1Win.player.x / TILE_SIZE;
+      const mask = INPUT_RIGHT | (px >= 5.3 && px <= 6.5 ? INPUT_JUMP : 0);
+      for (const ev of simB1Win.step(mask)) {
+        if (ev.type === 'checkpoint') reachedB1Cp = true;
+      }
+    }
+    assert.ok(reachedB1Cp, 'Shrinking at col 6 real SHRINK ↓ must let Normal hero reach Checkpoint (13,6)');
+    assert.equal(simB1Win.player.sizeMode, 'normal');
+
+    // 2. Exit Door Fit Check: Giant player touching Tile.EXIT is rejected with "TOO BIG!!"
+    const doorTestRoom: RoomData = {
+      id: 'test-door-too-big',
+      name: 'Too Big Test',
+      cols: 14,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S.........E.#',
+        '##############',
+        '##############',
+      ]),
+      sizeRays: [{ id: 'g1', col: 4, topRow: 1, bottomRow: 6, mode: 'grow' }],
+    };
+    const simDoor = new Simulation(doorTestRoom);
+    let sawTooBig = false;
+    for (let t = 0; t < 140 && simDoor.status === 'playing'; t++) {
+      for (const ev of simDoor.step(INPUT_RIGHT)) {
+        if (ev.type === 'door_too_big') sawTooBig = true;
+      }
+    }
+    assert.ok(sawTooBig, 'Giant hero touching Exit Door must trigger door_too_big rejection');
+    assert.equal(simDoor.status, 'playing', 'Giant hero must NOT win through Exit Door');
+
+    // 3. Beat 2: SHRINK ↓ (tiny) + pulsing WIND_FAN blows tiny hero backward, and timing the fan lull clears to Exit (25,6)!
+    const simBeat2 = new Simulation(SIZE_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 13, row: 6 },
+    });
+    let sawTiny = false;
+    let sawWindGust = false;
+    for (let t = 0; t < 420 && simBeat2.status === 'playing'; t++) {
+      const px = simBeat2.player.x / TILE_SIZE;
+      const fanOn = simBeat2.windFans[0].active;
+      let mask = 0;
+      if (px < 15.5) {
+        mask = INPUT_RIGHT;
+      } else if (px < 15.7) {
+        // Wait safely at the pit edge until the Wind Fan enters its lull!
+        if (!fanOn) mask = INPUT_RIGHT;
+      } else if (px < 18.0) {
+        mask = INPUT_RIGHT | INPUT_JUMP;
+      } else {
+        // Sprint straight through the tunnel during the fan lull into Exit (25,6)!
+        mask = INPUT_RIGHT;
+      }
+      for (const ev of simBeat2.step(mask)) {
+        if (ev.type === 'size_change' && ev.to === 'tiny') sawTiny = true;
+        if (ev.type === 'wind_gust' && ev.tinyBlown) sawWindGust = true;
+      }
+    }
+    assert.ok(sawTiny, 'Beat 2 SHRINK ↓ ray must shrink hero to tiny');
+    assert.equal(
+      simBeat2.status,
+      'won',
+      `Beat 2 must be cleanly beatable by timing the Wind Fan lull (got ${simBeat2.status} at px=${(simBeat2.player.x / TILE_SIZE).toFixed(1)}, windGust=${sawWindGust})`,
+    );
+
+    // 4. Wind Fan blasts a tiny hero standing in its corridor!
+    const simWind = new Simulation(SIZE_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 18, row: 6 },
+      checkpointSnapshot: {
+        col: 18,
+        row: 6,
+        controlsReversed: false,
+        gravityDir: 1,
+        jumpScale: 1,
+        speedScale: 1,
+        physicsModTicks: 0,
+        sizeMode: 'tiny',
+      },
+    });
+    assert.equal(simWind.player.sizeMode, 'tiny', 'CheckpointSnapshot must restore sizeMode cleanly');
+    const startX = simWind.player.x;
+    let gustFired = false;
+    for (let t = 0; t < 40; t++) {
+      for (const ev of simWind.step(0)) {
+        if (ev.type === 'wind_gust' && ev.tinyBlown) gustFired = true;
+      }
+    }
+    assert.ok(gustFired, 'Active Wind Fan must emit wind_gust on tiny hero');
+    assert.ok(
+      simWind.player.x < startX - 24,
+      `Active Wind Fan must blow tiny hero backward (startX=${startX.toFixed(1)}, now=${simWind.player.x.toFixed(1)})`,
     );
   });
 });

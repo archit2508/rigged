@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { PINBALL_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { SIZE_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-pinball') {
+      if (urlLevelId.toLowerCase() === 'showcase-size') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcasePinball();
+        this.playShowcaseSize();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 26x9 Pinball Corner Bumper (HYPER_BUMPER) showcase stage */
-  playShowcasePinball(): void {
-    this.startPlayRoom(PINBALL_SHOWCASE_ROOM, true);
+  /** Playtest the 28x9 Giant/Tiny Ray + Wind Fan + Cracked Floor showcase stage */
+  playShowcaseSize(): void {
+    this.startPlayRoom(SIZE_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5567,7 +5567,7 @@ export class RiggedApp {
     for (const ev of events) {
       switch (ev.type) {
         case 'jump':
-          soundEngine.playJump(ev.flipped);
+          soundEngine.playJump(ev.flipped, this.sim?.player.sizeMode === 'tiny' ? 1.45 : 1);
           break;
         case 'land':
           soundEngine.playLand();
@@ -5691,6 +5691,30 @@ export class RiggedApp {
           soundEngine.playPinballBump(ev.combo);
           bridge.haptic('heavy');
           this.hitStopCountdown = Math.max(this.hitStopCountdown, 2);
+          break;
+        case 'size_change':
+          if (ev.isSike) {
+            soundEngine.playSizeSike();
+            bridge.haptic('heavy');
+            this.hitStopCountdown = Math.max(this.hitStopCountdown, 2);
+          } else if (ev.to === 'giant' || ev.to === 'mega') {
+            soundEngine.playSizeGrow(ev.to === 'mega');
+            bridge.haptic('medium');
+          } else {
+            soundEngine.playSizeShrink();
+            bridge.haptic('light');
+          }
+          break;
+        case 'door_too_big':
+          soundEngine.playDoorTooBig();
+          bridge.haptic('medium');
+          break;
+        case 'wind_gust':
+          if (ev.tinyBlown) soundEngine.playWindWhoosh();
+          break;
+        case 'cracked_floor_break':
+          soundEngine.playCrackedFloorBreak();
+          bridge.haptic('heavy');
           break;
       }
     }

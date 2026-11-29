@@ -34,6 +34,7 @@ const CAUSE_LABELS: Record<DeathCause, string> = {
   crush: 'Wall Crusher',
   fake_exit: 'Fake Exit',
   shrink_ring: 'Spike Ring',
+  size_crush: 'Size Ray Squish',
   pit: 'Ghost Pit',
   void: 'Sky Void',
 };

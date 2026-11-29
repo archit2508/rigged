@@ -2,11 +2,14 @@ import {
   GRID_ROWS,
   Tile,
   type CloakTileDef,
+  type CrackedFloorDef,
   type HyperBumperDef,
   type RoomData,
   type RoomEvent,
+  type SizeRayDef,
   type TetherAnchorDef,
   type TetherScissorsDef,
+  type WindFanDef,
 } from '../engine/types.ts';
 import type { LevelPack } from '../services/types.ts';
 import { BOOTCAMP_ROOMS, parseAsciiRoom } from './bootcamp.ts';
@@ -22,6 +25,9 @@ function makeLevel(
     tethers?: readonly TetherAnchorDef[];
     scissors?: readonly TetherScissorsDef[];
     bumpers?: readonly HyperBumperDef[];
+    sizeRays?: readonly SizeRayDef[];
+    windFans?: readonly WindFanDef[];
+    crackedFloors?: readonly CrackedFloorDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -38,87 +44,66 @@ function makeLevel(
     tethers: extra?.tethers,
     scissors: extra?.scissors,
     bumpers: extra?.bumpers,
+    sizeRays: extra?.sizeRays,
+    windFans: extra?.windFans,
+    crackedFloors: extra?.crackedFloors,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
 /**
- * Dedicated 26x9 playtest showcase stage for Pinball Corner Bumper (HYPER_BUMPER).
- * Beat 1: 3-Bumper Sniper Comedy Chain (COMBO x3!!) into one isolated spike at (10,7).
- * Beat 2: Disguised Doorstep Bumper at (22,7) ("BONUS ROUND!! +500") sniping back onto (14,7) spike!
- * Accessible via `?level=showcase-pinball` or `window.__RIGGED_APP__.playShowcasePinball()`.
+ * Dedicated 28x9 playtest showcase stage for Giant/Tiny Ray (SIZE_RAY) + Wall Wind Fan (WIND_FAN) + Cracked Floor.
+ * Beat 1: Unavoidable GROW ↑ at col 4 -> Giant stomps toward Checkpoint gate (cols 11-12) or breaks CRACKED_FLOOR (8-9,7)
+ *         or jumps into tempting cyan Lying Shrink at col 8 ("SIKE!! MEGA!!") -> jump up at col 6 into real SHRINK (normal)
+ *         to walk safely under lying_shrink & across cracked floor into Checkpoint (13,6)!
+ * Beat 2: SHRINK ↓ (tiny) at col 15 -> thick brick crawl tunnel (cols 18-22) with wall-mounted pulsing WIND_FAN at (26,4)
+ *         blowing "TOO LIGHT!! WHOOSH!!" swirls toward spikes (16-17) -> time the fan lull to Exit (25,6)!
+ * Accessible via `?level=showcase-size` or `window.__RIGGED_APP__.playShowcaseSize()`.
  */
-export const PINBALL_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-pinball',
-  'PINBALL SHOWCASE',
-  'Watch your step.',
+export const SIZE_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-size',
+  'SIZE RAY SHOWCASE',
+  'Size matters.',
   [
-    '##########################',
-    '#........................#',
-    '#........................#',
-    '#........................#',
-    '#........................#',
-    '#........................#',
-    '#S...........C.........E.#',
-    '##########^###^#.###.#####',
-    '##########################',
+    '############################',
+    '#..................####....#',
+    '#..................####....#',
+    '#..................####....#',
+    '#..................####....#',
+    '#..........##......####....#',
+    '#S...........C...........E.#',
+    '################..##########',
+    '#######^^^######^^##########',
   ],
   {
-    bumpers: [
-      // Beat 1: 3-Bumper Sniper Comedy Chain -> (5,6) -> (7,2) -> (11,3) -> single spike at (10,7)!
+    sizeRays: [
+      // Beat 1: Unavoidable GROW ↑ beam at col 4
+      { id: 'sr-b1-grow', col: 4, topRow: 1, bottomRow: 6, mode: 'grow' },
+      // Beat 1 Real escape: SHRINK ↓ (exactTarget: 'normal') high at col 6 (jump up as Giant!)
+      { id: 'sr-b1-real', col: 6, topRow: 1, bottomRow: 4, mode: 'shrink', exactTarget: 'normal' },
+      // Beat 1 Rage-Bait Twist: Friendly-looking cyan "SHRINK ↓" above CRACKED_FLOOR -> "SIKE!! MEGA!!"
+      { id: 'sr-b1-sike', col: 8, topRow: 1, bottomRow: 4, mode: 'lying_shrink' },
+      // Beat 2: SHRINK ↓ (exactTarget: 'tiny') at col 15
+      { id: 'sr-b2-tiny', col: 15, topRow: 1, bottomRow: 6, mode: 'shrink', exactTarget: 'tiny' },
+    ],
+    crackedFloors: [
+      { col: 7, row: 7 },
+      { col: 8, row: 7 },
+      { col: 9, row: 7 },
+    ],
+    windFans: [
+      // Wall-mounted pulsing fan at (26,4) blowing sweeping wind swirls across rows 4-6 toward cols 16-17 spikes!
       {
-        id: 'pb-b1-1',
-        col: 5,
-        row: 6,
-        radiusPx: 20,
-        launchSpeed: 740,
-        aimTarget: { col: 7, row: 2 },
-      },
-      {
-        id: 'pb-b1-2',
-        col: 7,
-        row: 2,
-        radiusPx: 24,
-        launchSpeed: 740,
-        aimTarget: { col: 11, row: 3 },
-      },
-      {
-        id: 'pb-b1-3',
-        col: 11,
-        row: 3,
-        radiusPx: 24,
-        launchSpeed: 740,
-        aimTarget: { col: 10, row: 7 },
-        smugFace: true,
-      },
-      // Beat 2: 2 visible floor bumpers in shallow pits at (16,7) and (20,7) -> smugly hop over them!
-      {
-        id: 'pb-b2-pit1',
-        col: 16,
-        row: 7,
-        radiusPx: 22,
-        launchSpeed: 420,
-        aimTarget: { col: 14, row: 5 },
-      },
-      {
-        id: 'pb-b2-pit2',
-        col: 20,
-        row: 7,
-        radiusPx: 22,
-        launchSpeed: 740,
-        aimTarget: { col: 16, row: 5 },
-      },
-      // Disguised Doorstep Bumper at (22,7) — looks 100% like a normal brick right before Exit (23,6)!
-      {
-        id: 'pb-b2-doorstep',
-        col: 22,
-        row: 7,
-        radiusPx: 24,
-        launchSpeed: 840,
-        disguised: true,
-        smugFace: true,
-        aimTarget: { col: 16, row: 5 },
+        id: 'wf-b2',
+        col: 26,
+        row: 4,
+        dir: -1,
+        rangeCols: 10,
+        heightRows: 3,
+        strengthPx: 440,
+        pulseOnTicks: 90,
+        pulseOffTicks: 105,
       },
     ],
   },

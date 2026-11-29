@@ -20,6 +20,7 @@ import {
   type CeilingSlamState,
   type CheckpointState,
   type CloakTileState,
+  type CrackedFloorState,
   type DartProjectile,
   type DelayedSpikeState,
   type FakeExitState,
@@ -33,8 +34,10 @@ import {
   type RunningDoorState,
   type ShrinkRingState,
   type SideSpikeState,
+  type SizeRayState,
   type TetherAnchorState,
   type TetherScissorsState,
+  type WindFanState,
   type TrollSpringState,
 } from './simulation.ts';
 
@@ -573,12 +576,49 @@ export class GameRenderer {
               ev.combo >= 3
                 ? `BUMP!! x${ev.combo}!!`
                 : ev.combo === 2
-                  ?'BUMP!! x2!'
+                  ? 'BUMP!! x2!'
                   : 'BUMP!!';
             this.addPop(ev.x, ev.y - 26, label, '#e11d90');
           }
           break;
         }
+        case 'size_change': {
+          const grew =
+            ev.to === 'mega' ||
+            (ev.to === 'giant' && ev.from !== 'mega') ||
+            (ev.to === 'normal' && ev.from === 'tiny');
+          if (ev.isSike) {
+            this.addShake(0.7);
+            this.spawnBurst(ev.x, ev.y, 18, '#a855f7', 230, 24, 200);
+            if (!silentPops) this.addPop(ev.x, ev.y - 34, 'SIKE!! MEGA!!', '#a855f7');
+          } else if (ev.to === 'normal') {
+            this.spawnBurst(ev.x, ev.y, 10, '#22c55e', 150, 18, 120);
+            if (!silentPops) this.addPop(ev.x, ev.y - 26, 'NORMAL ✓', '#16a34a');
+          } else if (grew) {
+            this.addShake(0.45);
+            this.spawnBurst(ev.x, ev.y, 14, '#f97316', 190, 22, 160);
+            if (!silentPops) this.addPop(ev.x, ev.y - 30, 'GROW!!', '#ea580c');
+          } else {
+            this.spawnBurst(ev.x, ev.y, 12, '#06b6d4', 170, 20, 120);
+            if (!silentPops) this.addPop(ev.x, ev.y - 24, 'SHRINK!!', '#0284c7');
+          }
+          break;
+        }
+        case 'door_too_big':
+          this.addShake(0.42);
+          this.spawnBurst(ev.x, ev.y, 10, '#f97316', 150, 18, 180);
+          if (!silentPops) this.addPop(ev.x, ev.y - 30, 'TOO BIG!!', '#dc2626');
+          break;
+        case 'wind_gust':
+          if (ev.tinyBlown && !silentPops) {
+            this.addPop(ev.x, ev.y - 22, 'TOO LIGHT!! WHOOSH!!', '#0284c7');
+          }
+          break;
+        case 'cracked_floor_break':
+          this.addShake(0.55);
+          this.spawnBurst(ev.x, ev.y, 16, '#92400e', 210, 26, 380);
+          if (!silentPops) this.addPop(ev.x, ev.y - 24, 'TOO HEAVY!!', '#b45309');
+          break;
       }
     }
   }
@@ -1029,6 +1069,26 @@ export class GameRenderer {
     }
     for (const hb of activeSim.hyperBumpers) {
       this.drawHyperBumper(ctx, hb, opts.frameTime);
+    }
+    for (const cf of activeSim.crackedFloors) {
+      this.drawCrackedFloor(ctx, cf);
+    }
+    for (const wf of activeSim.windFans) {
+      this.drawWindFan(ctx, wf, opts.frameTime);
+    }
+    for (const sr of activeSim.sizeRays) {
+      const belowRow = sr.bottomRow + 1;
+      const belowTile =
+        belowRow < activeSim.rows
+          ? activeSim.tiles[tileIndex(sr.col, belowRow, activeSim.cols)]
+          : Tile.SOLID;
+      const endsInAir =
+        belowTile !== Tile.SOLID &&
+        belowTile !== Tile.GHOST_FLOOR &&
+        belowTile !== Tile.DELAYED_SPIKE &&
+        belowTile !== Tile.CEILING_SLAM &&
+        belowTile !== Tile.SIDE_SPIKE;
+      this.drawSizeRay(ctx, sr, opts.frameTime, endsInAir);
     }
     if (opts.mode === 'play' && activeSim.player.pinballTrail.length > 0) {
       this.drawPinballTrail(ctx, activeSim.player);
@@ -2612,6 +2672,264 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawCrackedFloor(ctx: CanvasRenderingContext2D, cf: CrackedFloorState): void {
+    if (cf.broken || cf.disguised) return;
+    const x = cf.col * TILE_SIZE;
+    const y = cf.row * TILE_SIZE;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(20, 14, 10, 0.72)';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 12, y + 3);
+    ctx.lineTo(x + 21, y + 18);
+    ctx.lineTo(x + 16, y + 32);
+    ctx.lineTo(x + 27, y + 44);
+    ctx.moveTo(x + 21, y + 18);
+    ctx.lineTo(x + 35, y + 25);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawWindFan(ctx: CanvasRenderingContext2D, wf: WindFanState, time: number): void {
+    const cx = wf.col * TILE_SIZE + TILE_SIZE * 0.5;
+    const cy = wf.row * TILE_SIZE + TILE_SIZE * 0.5;
+    const corrX =
+      wf.dir === -1 ? (wf.col - wf.rangeCols) * TILE_SIZE : (wf.col + 1) * TILE_SIZE;
+    const corrW = wf.rangeCols * TILE_SIZE;
+    const corrY = wf.row * TILE_SIZE;
+    const corrH = wf.heightRows * TILE_SIZE;
+
+    ctx.save();
+    // Flowing cyan-white wind swirl ribbons while active
+    if (wf.active) {
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.08)';
+      ctx.fillRect(corrX, corrY, corrW, corrH);
+      ctx.strokeStyle = 'rgba(224, 242, 254, 0.78)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 4; i++) {
+        const speed = 0.24 + i * 0.05;
+        const offset = (time * speed + i * 95) % corrW;
+        const startX = wf.dir === -1 ? corrX + corrW - offset : corrX + offset;
+        const endX = startX + wf.dir * 34;
+        const ry = corrY + ((i + 0.5) / 4) * corrH + Math.sin(time * 0.015 + i) * 3;
+        ctx.beginPath();
+        ctx.moveTo(startX, ry);
+        ctx.quadraticCurveTo((startX + endX) * 0.5, ry - 4, endX, ry);
+        ctx.stroke();
+      }
+    }
+
+    // Metallic wall-mounted fan housing + spinning blades
+    ctx.fillStyle = wf.active ? '#334155' : '#475569';
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(cx - 16, cy - 18, 32, 36, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    const angle = wf.active ? time * 0.028 * wf.dir : 0.4;
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.fillStyle = wf.active ? '#38bdf8' : '#94a3b8';
+    for (let b = 0; b < 4; b++) {
+      ctx.rotate(Math.PI * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(7, 0, 7, 3, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#f8fafc';
+    ctx.beginPath();
+    ctx.arc(0, 0, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  private drawSizeRay(
+    ctx: CanvasRenderingContext2D,
+    sr: SizeRayState,
+    time: number,
+    endsInAir = false,
+  ): void {
+    if (sr.stealth && !sr.triggered) return;
+    const cx = sr.col * TILE_SIZE + TILE_SIZE * 0.5;
+    const topY = sr.topRow * TILE_SIZE;
+    const bottomY = (sr.bottomRow + 1) * TILE_SIZE;
+    const height = bottomY - topY;
+    const sikeRevealed = sr.mode === 'lying_shrink' && sr.triggered;
+    const looksGrow = sr.mode === 'grow';
+    const looksNormal = sr.mode === 'normal';
+
+    const rgb = sikeRevealed
+      ? '168, 85, 247'
+      : looksGrow
+        ? '249, 115, 22'
+        : looksNormal
+          ? '34, 197, 94'
+          : '6, 182, 212';
+    const coreColor = `rgb(${rgb})`;
+    const coreAlpha = 0.72 + Math.sin(time * 0.02) * 0.14;
+    const glowAlpha = sikeRevealed ? 0.34 : 0.28;
+
+    ctx.save();
+    // Outer translucent laser beam (dissolves smoothly into background when ending in mid-air!)
+    if (endsInAir) {
+      const outerGrad = ctx.createLinearGradient(0, topY + 12, 0, bottomY);
+      outerGrad.addColorStop(0, `rgba(${rgb}, ${glowAlpha})`);
+      outerGrad.addColorStop(0.62, `rgba(${rgb}, ${glowAlpha})`);
+      outerGrad.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = outerGrad;
+      ctx.fillRect(cx - 11, topY + 12, 22, height - 12);
+
+      const coreGrad = ctx.createLinearGradient(0, topY + 12, 0, bottomY);
+      coreGrad.addColorStop(0, `rgba(${rgb}, ${coreAlpha.toFixed(2)})`);
+      coreGrad.addColorStop(0.58, `rgba(${rgb}, ${coreAlpha.toFixed(2)})`);
+      coreGrad.addColorStop(1, `rgba(${rgb}, 0)`);
+      ctx.fillStyle = coreGrad;
+      ctx.fillRect(cx - 4, topY + 12, 8, height - 12);
+
+      // Soft dissipating energy motes near the faded air tip
+      ctx.fillStyle = coreColor;
+      for (let m = 0; m < 3; m++) {
+        const phase = ((time * 0.002 + m * 0.33) % 1);
+        const mx = cx + Math.sin(time * 0.008 + m * 2.1) * 7;
+        const my = bottomY - 26 + phase * 22;
+        ctx.globalAlpha = (1 - phase) * 0.55;
+        ctx.beginPath();
+        ctx.arc(mx, my, 2.2 - phase * 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.fillStyle = `rgba(${rgb}, ${glowAlpha})`;
+      ctx.fillRect(cx - 11, topY + 12, 22, height - 12);
+      ctx.fillStyle = coreColor;
+      ctx.globalAlpha = coreAlpha;
+      ctx.fillRect(cx - 4, topY + 12, 8, height - 12);
+      ctx.globalAlpha = 1;
+
+      // Crisp floor contact glow where the beam meets solid brick
+      ctx.fillStyle = `rgba(${rgb}, 0.42)`;
+      ctx.beginPath();
+      ctx.ellipse(cx, bottomY - 1, 14, 3.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Animated directional chevrons inside beam (fade smoothly into background near mid-air tip!)
+    const up = looksGrow || sikeRevealed;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = 'round';
+    const chevStep = 28;
+    const scroll = ((time * 0.04) % chevStep) * (up ? -1 : 1);
+    for (let y = topY + 24; y < bottomY - 12; y += chevStep) {
+      const cy = y + scroll;
+      if (cy < topY + 16 || cy > bottomY - 8) continue;
+      if (endsInAir) {
+        const distFromEnd = bottomY - cy;
+        ctx.globalAlpha = Math.max(0, Math.min(1, distFromEnd / 58));
+      }
+      ctx.beginPath();
+      ctx.moveTo(cx - 5, cy + (up ? 3 : -3));
+      ctx.lineTo(cx, cy + (up ? -3 : 3));
+      ctx.lineTo(cx + 5, cy + (up ? 3 : -3));
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    // Sleek metallic ceiling emitter (flips into smug evil face on revealed lying_shrink!)
+    const emitterH = sikeRevealed ? 22 : 14;
+    ctx.fillStyle = sikeRevealed ? '#475569' : '#334155';
+    ctx.strokeStyle = this.palette.ink;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(cx - 18, topY, 36, emitterH, [2, 2, 6, 6]);
+    ctx.fill();
+    ctx.stroke();
+
+    if (sikeRevealed) {
+      // Smug evil eyes + slanted eyebrows + evil grin right on the emitter box!
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx - 6, topY + 9, 3.2, 0, Math.PI * 2);
+      ctx.arc(cx + 6, topY + 9, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(cx - 6, topY + 9.5, 1.3, 0, Math.PI * 2);
+      ctx.arc(cx + 6, topY + 9.5, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, topY + 4.5);
+      ctx.lineTo(cx - 2.5, topY + 7);
+      ctx.moveTo(cx + 10, topY + 4.5);
+      ctx.lineTo(cx + 2.5, topY + 7);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx, topY + 14.5, 5, 0.1 * Math.PI, 0.9 * Math.PI);
+      ctx.fill();
+      ctx.stroke();
+
+      // Crackling crimson-purple lightning bolts below emitter
+      ctx.strokeStyle = '#e879f9';
+      ctx.lineWidth = 2.2;
+      for (const side of [-1, 1]) {
+        const j = Math.sin(time * 0.04 + side) * 4;
+        ctx.beginPath();
+        ctx.moveTo(cx + side * 6, topY + emitterH);
+        ctx.lineTo(cx + side * 14 + j, topY + emitterH + 10);
+        ctx.lineTo(cx + side * 8, topY + emitterH + 18);
+        ctx.stroke();
+      }
+    }
+
+    // Label pill (positioned cleanly mid-beam / beside emitter; crossed-out with red X on sike!)
+    const pillLabel = sikeRevealed
+      ? 'SHRINK ↓'
+      : looksGrow
+        ? 'GROW ↑'
+        : looksNormal
+          ? 'NORMAL'
+          : 'SHRINK ↓';
+    ctx.font = '800 9px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const pillW = 54;
+    const pillX = sikeRevealed ? cx + 38 : cx;
+    const pillY = sikeRevealed ? topY + 16 : topY + Math.min(height * 0.45, 58);
+    ctx.fillStyle = sikeRevealed ? '#0e7490' : '#0f172a';
+    ctx.strokeStyle = sikeRevealed ? '#38bdf8' : coreColor;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(pillX - pillW * 0.5, pillY - 8, pillW, 16, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(pillLabel, pillX, pillY + 0.5);
+
+    if (sikeRevealed) {
+      // Bold red X crossing out fake "SHRINK ↓" label!
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(pillX - 10, pillY - 8);
+      ctx.lineTo(pillX + 10, pillY + 8);
+      ctx.moveTo(pillX + 10, pillY - 8);
+      ctx.lineTo(pillX - 10, pillY + 8);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   private drawSadAwBubble(ctx: CanvasRenderingContext2D, x: number, y: number): void {
     ctx.save();
     ctx.font = '700 10px "JetBrains Mono", monospace';
@@ -3001,13 +3319,14 @@ export class GameRenderer {
 
     const w = p.w;
     const h = p.h;
+    const fs = w / 24; // Proportional scale factor (0.5 tiny, 1.0 normal, 2.0 giant, 2.66 mega)
     const left = -w * 0.5;
     const top = -h;
 
-    const stride = p.onGround ? Math.sin(p.runCycle * 2) * 3.5 : 2.5;
+    const stride = p.onGround ? Math.sin(p.runCycle * 2) * 3.5 * fs : 2.5 * fs;
     ctx.fillStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
-    ctx.fillRect(-7 + stride, -3, 5, 4);
-    ctx.fillRect(2 - stride, -3, 5, 4);
+    ctx.fillRect(-7 * fs + stride, -3 * fs, 5 * fs, 4 * fs);
+    ctx.fillRect(2 * fs - stride, -3 * fs, 5 * fs, 4 * fs);
 
     ctx.fillStyle = bodyColor;
     ctx.strokeStyle = p.isCloaked
@@ -3015,9 +3334,10 @@ export class GameRenderer {
       : this.palette.isDark
         ? '#fef3c7'
         : this.palette.ink;
-    ctx.lineWidth = 2.4;
+    const sizeOutlineMult = Math.max(0.75, Math.min(2.2, fs));
+    ctx.lineWidth = 2.4 * sizeOutlineMult;
     ctx.beginPath();
-    ctx.roundRect(left, top, w, h - 2, 6);
+    ctx.roundRect(left, top, w, h - 2 * fs, Math.max(3, 6 * sizeOutlineMult));
     ctx.fill();
     if (p.isCloaked) {
       ctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
@@ -3025,19 +3345,33 @@ export class GameRenderer {
     }
     ctx.stroke();
 
+    // Embarrassed blush cheeks when rejected at Exit Door ("TOO BIG!!")
+    if (p.doorRejectCooldown > 0 && p.alive) {
+      ctx.fillStyle = 'rgba(244, 63, 94, 0.55)';
+      ctx.beginPath();
+      ctx.ellipse(left + w * 0.22, top + h * 0.56, w * 0.12, h * 0.07, 0, 0, Math.PI * 2);
+      ctx.ellipse(left + w * 0.78, top + h * 0.56, w * 0.12, h * 0.07, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     if (this.palette.isDark) {
       ctx.strokeStyle = 'rgba(255, 248, 220, 0.26)';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.roundRect(left - 1, top - 1, w + 2, h, 7);
+      ctx.roundRect(left - 1, top - 1, w + 2, h, Math.max(4, 7 * sizeOutlineMult));
       ctx.stroke();
     }
 
     ctx.fillStyle = 'rgba(255,255,255,0.28)';
-    ctx.fillRect(left + 4, top + 3, w - 8, 4);
+    ctx.fillRect(left + 4 * fs, top + 3 * fs, w - 8 * fs, 4 * fs);
 
+    // Scale facial features cleanly around center-top of body so Giant/Mega/Tiny faces stay proportional!
+    ctx.save();
+    ctx.translate(0, top);
+    ctx.scale(fs, fs);
+    const localTop = 0;
     const lookX = p.won ? 0 : p.facing * 2.4;
-    const eyeY = top + 11;
+    const eyeY = localTop + 11;
 
     if (p.won || (p.smugTicks > 0 && !p.panic)) {
       // Cheerful victorious / smug ^_^ face when settled in doorway or after phasing through a ring!
@@ -3052,7 +3386,7 @@ export class GameRenderer {
       ctx.stroke();
 
       ctx.beginPath();
-      ctx.arc(0, top + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.arc(0, localTop + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
     } else if (pinballDizzy) {
       // Dizzy pinball spiral eyes (@_@) + panicked open mouth during multi-bumper combos!
@@ -3086,7 +3420,40 @@ export class GameRenderer {
       // Panicked open-O mouth
       ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
-      ctx.ellipse(0, top + 20.8, 3.6, 4.2, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, localTop + 20.8, 3.6, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.sizeMode === 'mega' && p.alive) {
+      // Puffed-up bloated MEGA face + worried eyes + sweat drop (Image 1!)
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.arc(4.6, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY + 0.5, 1.4, 0, Math.PI * 2);
+      ctx.arc(4.6, eyeY + 0.5, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+      // Worried brows
+      ctx.beginPath();
+      ctx.moveTo(-7.8, eyeY - 4.6);
+      ctx.lineTo(-2.2, eyeY - 6.2);
+      ctx.moveTo(7.8, eyeY - 4.6);
+      ctx.lineTo(2.2, eyeY - 6.2);
+      ctx.stroke();
+      // Puffed-cheek >< mouth
+      ctx.beginPath();
+      ctx.arc(-3.5, localTop + 19.5, 2.4, -0.4 * Math.PI, 0.4 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(3.5, localTop + 19.5, 2.4, 0.6 * Math.PI, 1.4 * Math.PI);
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(9.5, localTop + 7, 1.8, 0, Math.PI * 2);
       ctx.fill();
     } else if (tetherTerrified && tetherLook) {
       // Scared face staring directly back at the bungee rope/anchor pulling the character!
@@ -3122,18 +3489,18 @@ export class GameRenderer {
       // Scared grimacing / gasping mouth
       ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
-      ctx.ellipse(pupilDx * 0.25, top + 20.6, 3.6, 3.9, 0, 0, Math.PI * 2);
+      ctx.ellipse(pupilDx * 0.25, localTop + 20.6, 3.6, 3.9, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(pupilDx * 0.25 - 2.2, top + 18.2, 4.4, 1.6);
+      ctx.fillRect(pupilDx * 0.25 - 2.2, localTop + 18.2, 4.4, 1.6);
 
       // Flying cyan sweat drops on the side opposite the rope
       const sweatSide = tetherLook.dx <= 0 ? 1 : -1;
-      const dropY1 = top + 2 + ((time * 0.018) % 5);
-      const dropY2 = top + 9 + (((time + 140) * 0.018) % 5);
+      const dropY1 = localTop + 2 + ((time * 0.018) % 5);
+      const dropY2 = localTop + 9 + (((time + 140) * 0.018) % 5);
       ctx.fillStyle = '#38bdf8';
       for (const dy of [dropY1, dropY2]) {
-        const sx = sweatSide * (w * 0.5 + 4);
+        const sx = sweatSide * 16;
         ctx.beginPath();
         ctx.moveTo(sx, dy - 3.4);
         ctx.quadraticCurveTo(sx + sweatSide * 2.4, dy + 0.8, sx, dy + 2.4);
@@ -3174,16 +3541,16 @@ export class GameRenderer {
       // Clean fearful open-O / worried frown mouth
       ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
-      ctx.ellipse(0, top + 20.5, 3.1, 3.6, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, localTop + 20.5, 3.1, 3.6, 0, 0, Math.PI * 2);
       ctx.fill();
 
       // Nervous cyan sweat drop beside head
-      const dropY = top + 3 + ((time * 0.016) % 5);
+      const dropY = localTop + 3 + ((time * 0.016) % 5);
       ctx.fillStyle = '#38bdf8';
       ctx.beginPath();
-      ctx.moveTo(w * 0.5 + 3.5, dropY - 3.5);
-      ctx.quadraticCurveTo(w * 0.5 + 6, dropY + 1, w * 0.5 + 3.5, dropY + 2.5);
-      ctx.quadraticCurveTo(w * 0.5 + 1, dropY + 1, w * 0.5 + 3.5, dropY - 3.5);
+      ctx.moveTo(15.5, dropY - 3.5);
+      ctx.quadraticCurveTo(18, dropY + 1, 15.5, dropY + 2.5);
+      ctx.quadraticCurveTo(13, dropY + 1, 15.5, dropY - 3.5);
       ctx.fill();
     } else if (p.panic) {
       const jitter = Math.sin(time * 0.45) * 0.9;
@@ -3204,7 +3571,7 @@ export class GameRenderer {
 
       ctx.fillStyle = this.palette.ink;
       ctx.beginPath();
-      ctx.ellipse(lookX * 0.25, top + 20.5, 3.6, 4.6, 0, 0, Math.PI * 2);
+      ctx.ellipse(lookX * 0.25, localTop + 20.5, 3.6, 4.6, 0, 0, Math.PI * 2);
       ctx.fill();
     } else {
       ctx.fillStyle = '#ffffff';
@@ -3226,12 +3593,13 @@ export class GameRenderer {
       ctx.lineWidth = 1.6;
       ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.moveTo(-2.5 + lookX * 0.4, top + 19);
-      ctx.quadraticCurveTo(lookX * 0.5, top + 21.5, 3 + lookX * 0.4, top + 18.5);
+      ctx.moveTo(-2.5 + lookX * 0.4, localTop + 19);
+      ctx.quadraticCurveTo(lookX * 0.5, localTop + 21.5, 3 + lookX * 0.4, localTop + 18.5);
       ctx.stroke();
     }
 
-    ctx.restore();
+    ctx.restore(); // End proportional face scale
+    ctx.restore(); // End player transform
 
     // Floating cyan HIDDEN ✓ badge while cloaked during an active Shrink Ring
     if (p.isCloaked && hasActiveRing && p.alive && !p.won) {
