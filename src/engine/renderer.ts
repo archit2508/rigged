@@ -41,6 +41,7 @@ import {
   type SizeRayState,
   type TetherAnchorState,
   type TetherScissorsState,
+  type WatcherDollState,
   type WindFanState,
   type TrollSpringState,
 } from './simulation.ts';
@@ -761,6 +762,14 @@ export class GameRenderer {
           this.spawnBurst(ev.x, ev.y, 20, '#67e8f9', 240, 26, 420);
           this.spawnBurst(ev.x, ev.y, 10, '#ffffff', 200, 22, 360);
           break;
+        case 'doll_zap':
+          this.addShake(0.68);
+          this.spawnBurst(ev.toX, ev.toY, 16, '#facc15', 220, 26, 140);
+          this.spawnBurst(ev.toX, ev.toY, 14, '#f472b6', 200, 24, 120);
+          if (!silentPops) {
+            this.addPop(ev.toX, ev.toY - 34, 'PEEK-A-BOO!!', '#db2777');
+          }
+          break;
       }
     }
   }
@@ -1251,6 +1260,16 @@ export class GameRenderer {
     for (const cb of activeSim.curlingBlocks) {
       this.drawCurlingBlock(ctx, cb, opts.frameTime, renderAlpha);
     }
+    if (activeSim.watcherDoll && activeSim.watcherDoll.active) {
+      this.drawWatcherDoll(
+        ctx,
+        activeSim.watcherDoll,
+        activeSim.player,
+        camX,
+        opts.frameTime,
+        renderAlpha,
+      );
+    }
     for (const sc of activeSim.shadowClones) {
       this.drawShadowClone(ctx, sc, opts.frameTime, renderAlpha, activeSim.worldHeight);
     }
@@ -1398,6 +1417,11 @@ export class GameRenderer {
       this.drawShrinkRing(ctx, sr, opts.frameTime, renderAlpha);
     }
 
+    // 11c. Peek-a-Boo Doll twin/single cartoon eye lasers (drawn above player!)
+    if (activeSim.watcherDoll && activeSim.watcherDoll.laserTicks > 0) {
+      this.drawWatcherDollLasers(ctx, activeSim.watcherDoll, camX, opts.frameTime);
+    }
+
     // 12. Diegetic pre-move onboarding prompts on Room 01 (fades out the instant player moves!)
     if (opts.mode === 'play' && opts.onboardingCue) {
       this.drawOnboardingCue(ctx, activeSim, opts.onboardingCue, opts.frameTime, camX);
@@ -1415,6 +1439,20 @@ export class GameRenderer {
     const topCaption = opts.mode === 'failreel' ? opts.failReelBanner : opts.demoBanner;
     if (topCaption) {
       this.drawFailReelCaption(ctx, topCaption);
+    }
+
+    // 13b. Subtle pink-red border tint while Peek-a-Boo Doll's eyes are open!
+    if (
+      activeSim.watcherDoll &&
+      activeSim.watcherDoll.active &&
+      (activeSim.watcherDoll.phase === 'open' || activeSim.watcherDoll.phase === 'reopen')
+    ) {
+      ctx.save();
+      const pulse = 0.14 + Math.sin(opts.frameTime * 0.015) * 0.04;
+      ctx.strokeStyle = `rgba(244, 63, 94, ${pulse * 2.2})`;
+      ctx.lineWidth = 10;
+      ctx.strokeRect(5, 5, WORLD_WIDTH - 10, WORLD_HEIGHT - 10);
+      ctx.restore();
     }
 
     // 14. Crisp radial red edge vignette on death/respawn (keeps center 100% clear!)
@@ -3458,6 +3496,356 @@ export class GameRenderer {
     }
   }
 
+  private drawWatcherDoll(
+    ctx: CanvasRenderingContext2D,
+    doll: WatcherDollState,
+    player: PlayerState,
+    camX: number,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const cx = Math.round(camX) + WORLD_WIDTH * 0.5;
+    const cy = 96;
+    const isWarning = doll.phase === 'opening';
+    const isOpen = doll.phase === 'open';
+    const isReopen = doll.phase === 'reopen';
+    const isFakeBlink = doll.phase === 'fake_blink';
+
+    ctx.save();
+
+    // Soft warm amber warning halo behind the doll during 'opening'
+    if (isWarning) {
+      const pulse = 0.45 + Math.sin(time * 0.025) * 0.2;
+      const halo = ctx.createRadialGradient(cx, cy, 24, cx, cy, 78);
+      halo.addColorStop(0, `rgba(250, 204, 21, ${pulse})`);
+      halo.addColorStop(1, 'rgba(250, 204, 21, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 78, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (isOpen || isReopen) {
+      const halo = ctx.createRadialGradient(cx, cy, 22, cx, cy, 72);
+      halo.addColorStop(0, 'rgba(244, 114, 182, 0.34)');
+      halo.addColorStop(1, 'rgba(244, 114, 182, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 72, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 1. Clean bell/bob chestnut hairstyle matching reference (dome top flaring softly to chin!)
+    ctx.fillStyle = '#7c4328';
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 2.6;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 46, cy + 28);
+    // Left side curving smoothly up to rounded crown
+    ctx.bezierCurveTo(cx - 50, cy - 16, cx - 34, cy - 42, cx, cy - 42);
+    // Right side curving smoothly down to jawline bob end
+    ctx.bezierCurveTo(cx + 34, cy - 42, cx + 50, cy - 16, cx + 46, cy + 28);
+    // Softly tucked bottom bob curve behind chin
+    ctx.quadraticCurveTo(cx + 36, cy + 38, cx + 22, cy + 34);
+    ctx.quadraticCurveTo(cx, cy + 40, cx - 22, cy + 34);
+    ctx.quadraticCurveTo(cx - 36, cy + 38, cx - 46, cy + 28);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle glossy warm highlight streaks across the crown of the bob
+    ctx.strokeStyle = 'rgba(255, 224, 194, 0.24)';
+    ctx.lineWidth = 3.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy - 4, 32, Math.PI * 1.22, Math.PI * 1.44);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cx, cy - 4, 32, Math.PI * 1.56, Math.PI * 1.78);
+    ctx.stroke();
+
+    // 2. Warm peach circular doll face (#fde2c8) tucked snugly inside the bob
+    ctx.fillStyle = '#fde2c8';
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + 12, 33, 29, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 3. Cute cartoon bangs across the forehead with two crisp inverted-V notches (matching reference!)
+    ctx.fillStyle = '#7c4328';
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 34, cy + 2);
+    // Top curve following crown hairline
+    ctx.bezierCurveTo(cx - 32, cy - 28, cx + 32, cy - 28, cx + 34, cy + 2);
+    // Right-side bang edge -> right inverted-V notch -> center fringe -> left inverted-V notch -> left edge
+    ctx.lineTo(cx + 18, cy - 2);
+    ctx.lineTo(cx + 13, cy - 11);
+    ctx.lineTo(cx + 9, cy - 2);
+    ctx.lineTo(cx - 9, cy - 2);
+    ctx.lineTo(cx - 13, cy - 11);
+    ctx.lineTo(cx - 18, cy - 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+      // 4. Two bright yellow teardrop/triangle hairclips (#facc15) tucked at left & right temples
+      const drawClip = (x: number, y: number, side: -1 | 1) => {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(side * -0.52);
+        ctx.fillStyle = '#facc15';
+        ctx.strokeStyle = '#1e1916';
+        ctx.lineWidth = 1.9;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-side * 9, -4);
+        ctx.lineTo(side * 9, 0);
+        ctx.lineTo(-side * 9, 4);
+        ctx.quadraticCurveTo(-side * 11.5, 0, -side * 9, -4);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      };
+      drawClip(cx - 29, cy - 9, -1);
+      drawClip(cx + 29, cy - 9, 1);
+
+      // 5. Two rosy pink circle cheeks (#f472b6)
+      ctx.fillStyle = 'rgba(244, 114, 182, 0.48)';
+      ctx.beginPath();
+      ctx.arc(cx - 22, cy + 17, 6.5, 0, Math.PI * 2);
+      ctx.arc(cx + 22, cy + 17, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 6. Eyes (tracking player when open, peaceful curved lashes when closed, playful '>' wink on left eye during reopen!)
+      const px = player.prevX + (player.x - player.prevX) * renderAlpha + player.w * 0.5;
+      const py = player.prevY + (player.y - player.prevY) * renderAlpha + player.h * 0.5;
+      const leftEyeX = cx - 13;
+      const rightEyeX = cx + 13;
+      const eyeY = cy + 8;
+
+      const drawEye = (ex: number, openVal: number, isWink: boolean) => {
+        if (isWink) {
+          // Playful cheeky '>' wink!
+          ctx.strokeStyle = '#1e1916';
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(ex - 6, eyeY - 4);
+          ctx.lineTo(ex + 4, eyeY);
+          ctx.lineTo(ex - 6, eyeY + 4);
+          ctx.stroke();
+          return;
+        }
+        if (openVal <= 0.25) {
+          // Peaceful curved sleeping lashes (with slight flutter during warning!)
+          const flutter = isWarning ? Math.sin(time * 0.04) * 1.4 : 0;
+          ctx.strokeStyle = '#1e1916';
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(ex, eyeY - 2 + flutter, 7, 0.15 * Math.PI, 0.85 * Math.PI);
+          ctx.stroke();
+          // Tiny cute eyelashes
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(ex - 6, eyeY + 2 + flutter);
+          ctx.lineTo(ex - 8, eyeY + 5 + flutter);
+          ctx.moveTo(ex + 6, eyeY + 2 + flutter);
+          ctx.lineTo(ex + 8, eyeY + 5 + flutter);
+          ctx.stroke();
+          return;
+        }
+        // Big round glowing neon-pink/coral eye tracking player!
+        const dx = px - ex;
+        const dy = py - eyeY;
+        const dist = Math.hypot(dx, dy) || 1;
+        const lookX = (dx / dist) * 2.5;
+        const lookY = (dy / dist) * 2.5;
+
+        ctx.fillStyle = 'rgba(251, 113, 133, 0.45)';
+        ctx.beginPath();
+        ctx.arc(ex, eyeY, 10.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#ec4899';
+        ctx.strokeStyle = '#1e1916';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(ex, eyeY, 7.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // White glowing inner iris tracking player
+        ctx.fillStyle = '#fdf2f8';
+        ctx.beginPath();
+        ctx.arc(ex + lookX, eyeY + lookY, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#fb7185';
+        ctx.beginPath();
+        ctx.arc(ex + lookX, eyeY + lookY, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      };
+
+      drawEye(leftEyeX, doll.leftEyeOpen, isReopen);
+      drawEye(rightEyeX, doll.rightEyeOpen, false);
+
+      // 7. Tiny cute nose & sweet innocent curved smile (kept cute even while firing lasers!)
+      ctx.strokeStyle = '#1e1916';
+      ctx.lineWidth = 2.1;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx, cy + 20, 6.5, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+
+      // 8. Status Pill directly beneath the doll (or crossed-out GO? + SIKE!! PEEKING!! speech bubble!)
+      const pillY = cy + 56;
+      if (isReopen) {
+        // Crossed-out "GO?" pill beneath doll
+        ctx.fillStyle = '#16a34a';
+        ctx.strokeStyle = '#1e1916';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(cx - 26, pillY - 11, 52, 22, 11);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '800 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('GO?', cx, pillY + 0.5);
+        // Red X slash across "GO?"
+        ctx.strokeStyle = '#ef4444';
+        ctx.lineWidth = 2.8;
+        ctx.beginPath();
+        ctx.moveTo(cx - 22, pillY - 9);
+        ctx.lineTo(cx + 22, pillY + 9);
+        ctx.moveTo(cx + 22, pillY - 9);
+        ctx.lineTo(cx - 22, pillY + 9);
+        ctx.stroke();
+
+        // Bold comic speech bubble to the right: "SIKE!! PEEKING!!"
+        const bx = cx + 58;
+        const by = cy - 22;
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#1e1916';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, 108, 42, 10);
+        ctx.fill();
+        ctx.stroke();
+        // Speech tail
+        ctx.beginPath();
+        ctx.moveTo(bx + 1, by + 26);
+        ctx.lineTo(bx - 10, by + 31);
+        ctx.lineTo(bx + 1, by + 35);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '900 12px "Space Grotesk", sans-serif';
+        ctx.fillStyle = '#1e1916';
+        ctx.fillText('SIKE!!', bx + 54, by + 14);
+        ctx.fillStyle = '#db2777';
+        ctx.fillText('PEEKING!!', bx + 54, by + 30);
+      } else {
+        const pillText = isWarning
+          ? '⚠️ FREEZE SOON!'
+          : isOpen
+            ? "🔴 DON'T MOVE!!"
+            : isFakeBlink
+              ? '🟢 GO?'
+              : '🟢 GO!';
+        const pillBg = isWarning
+          ? '#f59e0b'
+          : isOpen
+            ? '#be123c'
+            : '#16a34a';
+        const pillW = isWarning ? 128 : isOpen ? 122 : 76;
+        ctx.fillStyle = pillBg;
+        ctx.strokeStyle = '#1e1916';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(cx - pillW * 0.5, pillY - 12, pillW, 24, 12);
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '800 10.5px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(pillText, cx, pillY + 0.5);
+      }
+
+      ctx.restore();
+    }
+
+  private drawWatcherDollLasers(
+      ctx: CanvasRenderingContext2D,
+      doll: WatcherDollState,
+      camX: number,
+      time: number,
+    ): void {
+    const cx = Math.round(camX) + WORLD_WIDTH * 0.5;
+    const cy = 96;
+    const eyeY = cy + 8;
+    const tx = doll.laserTargetX;
+    const ty = doll.laserTargetY;
+    const alpha = Math.min(1, doll.laserTicks / 8);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const origins = doll.peekingOneEye
+      ? [{ x: cx + 13, y: eyeY }]
+      : [
+        { x: cx - 13, y: eyeY },
+        { x: cx + 13, y: eyeY },
+      ];
+
+    for (const o of origins) {
+      // Outer neon-pink glow beam
+      ctx.strokeStyle = 'rgba(236, 72, 153, 0.78)';
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(o.x, o.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+
+      // Inner bright white-pink core beam
+      ctx.strokeStyle = '#fdf2f8';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(o.x, o.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+    }
+
+    // Playful yellow & pink cartoon impact starburst at target!
+    const spin = time * 0.02;
+    ctx.fillStyle = '#facc15';
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const ang = spin + (i * Math.PI) / 5;
+      const rad = i % 2 === 0 ? 18 : 8;
+      const sx = tx + Math.cos(ang) * rad;
+      const sy = ty + Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   private drawShadowClone(
     ctx: CanvasRenderingContext2D,
     c: ShadowCloneState,
@@ -3957,9 +4345,11 @@ export class GameRenderer {
     const jumpShrugSad = p.jumpShrugTicks > 0 && p.alive && !p.won;
     const jumpDebtScared =
       p.jumpsRemaining !== null && p.jumpsRemaining <= 0 && p.alive && !p.won;
+    const statueFrozen = p.statueFrozen && p.alive && !p.won;
     const exitThumbsUp =
       (p.won || nearExit) &&
       p.alive &&
+      !statueFrozen &&
       !jumpShrugSad &&
       !jumpDebtScared &&
       !pinballDizzy &&
@@ -3968,16 +4358,19 @@ export class GameRenderer {
       !p.panic &&
       p.doorRejectCooldown === 0;
 
-    const isScrambling = p.skidScrambling && p.alive && !p.won;
-    const isSkidding = (p.skidding || p.skidScrambling) && p.alive && !p.won;
+    const isScrambling = p.skidScrambling && p.alive && !p.won && !statueFrozen;
+    const isSkidding = (p.skidding || p.skidScrambling) && p.alive && !p.won && !statueFrozen;
     const skidDir = Math.sign(p.vx) || p.facing;
-    const bob = isScrambling
-      ? Math.abs(Math.sin(time * 0.055)) * 2.4
-      : p.onGround && Math.abs(p.vx) > 25 && !p.skidding
-        ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5
-        : 0;
-    const tilt =
-      p.pinballFloatTicks > 0
+    const bob = statueFrozen
+      ? 0
+      : isScrambling
+        ? Math.abs(Math.sin(time * 0.055)) * 2.4
+        : p.onGround && Math.abs(p.vx) > 25 && !p.skidding
+          ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5
+          : 0;
+    const tilt = statueFrozen
+      ? 0
+      : p.pinballFloatTicks > 0
         ? Math.sin(time * 0.04) * 0.28
         : isScrambling
           ? 0.22 * p.facing
@@ -4183,6 +4576,59 @@ export class GameRenderer {
       ctx.beginPath();
       ctx.arc(0, localTop + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
       ctx.stroke();
+    } else if (statueFrozen) {
+      // Stiff frozen statue pose: wide nervous eyes + clenched teeth grin + sweat drops + tiny "DON'T MOVE..." bubble!
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-4.7, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.arc(4.7, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.7, eyeY - 0.8, 1.4, 0, Math.PI * 2);
+      ctx.arc(4.7, eyeY - 0.8, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Clenched-teeth nervous grin rectangle
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-5.5, localTop + 17.5, 11, 4.6, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(-2, localTop + 17.5);
+      ctx.lineTo(-2, localTop + 22.1);
+      ctx.moveTo(2, localTop + 17.5);
+      ctx.lineTo(2, localTop + 22.1);
+      ctx.stroke();
+
+      // Blue sweat drops
+      const dropY = localTop + 3 + ((time * 0.015) % 4);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(-14.5, dropY, 1.9, 0, Math.PI * 2);
+      ctx.arc(-13.5, dropY + 5, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Tiny floating "DON'T MOVE..." bubble
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(11, localTop - 16, 46, 15, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 6.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1e1916';
+      ctx.fillText("DON'T MOVE", 34, localTop - 8.5);
     } else if (exitThumbsUp) {
       // Looking directly at the user with a big cheeky smiley face while giving double thumbs-up!
       ctx.fillStyle = '#ffffff';

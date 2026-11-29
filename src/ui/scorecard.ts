@@ -37,6 +37,7 @@ const CAUSE_LABELS: Record<DeathCause, string> = {
   size_crush: 'Size Ray Squish',
   shadow: 'Shadow Clone',
   curling_block: 'Curling Block',
+  watcher_doll: 'Peek-a-Boo Doll',
   pit: 'Ghost Pit',
   void: 'Sky Void',
 };

@@ -13,6 +13,7 @@ import {
   type SizeRayDef,
   type TetherAnchorDef,
   type TetherScissorsDef,
+  type WatcherDollConfig,
   type WindFanDef,
 } from '../engine/types.ts';
 import type { LevelPack } from '../services/types.ts';
@@ -38,6 +39,7 @@ function makeLevel(
     shadowClones?: readonly ShadowCloneDef[];
     iceTiles?: readonly IceTileDef[];
     curlingBlocks?: readonly CurlingBlockDef[];
+    watcherDoll?: WatcherDollConfig;
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -63,89 +65,50 @@ function makeLevel(
     shadowClones: extra?.shadowClones,
     iceTiles: extra?.iceTiles,
     curlingBlocks: extra?.curlingBlocks,
+    watcherDoll: extra?.watcherDoll,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
 /**
- * Dedicated 28x9 playtest showcase stage for Frictionless Ice Slide + Flash-Freeze Wave + Curling Ice Block.
- * Beat 1: Start (1,6) -> disguised Black Ice on cols 5-7 ("SLIPPERY!!") right before spike pit (8-9) ->
- *         gleaming icy runway (10-16) under floating Checkpoint C (13,4) with horizontal wall spikes at (16,5-6) ("NO BRAKES!!").
- * Beat 2: Drop past C onto dry bricks (18-25) -> stepping into col 19 fires Flash-Freeze ("FLASH FREEZE!!") across 18-25
- *         AND spawns a smug Curling Ice Block at (25,6) rocketing LEFT at 295 px/s ("STRIKE!!") -> hop over to raised GOAL (26,5)!
- * Accessible via `?level=showcase-ice` or `window.__RIGGED_APP__.playShowcaseIce()`.
+ * Dedicated 28x9 playtest showcase stage for The Peek-a-Boo Doll — "Red Light, Green Light" (WATCHER_DOLL).
+ * Beat 1: Start (1,6) -> pace sprints across spike pits (5-6) and (10-11) during Green Light to reach Checkpoint C (14,6).
+ * Beat 2: Cross Ghost Floor bridge (17-18) and Delayed Spike (21) while dodging Cycle #2's "SIKE!! PEEKING!!" one-eye wink,
+ *         plus a surprise `force_doll_open` freeze on col 24 right before GOAL (26,6)!
+ * Accessible via `?level=showcase-doll` or `window.__RIGGED_APP__.playShowcaseDoll()`.
  */
-export const ICE_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-ice',
-  'ICE SLIDE SHOWCASE',
-  'Friction is optional.',
+export const DOLL_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-doll',
+  'PEEK-A-BOO DOLL SHOWCASE',
+  'Red Light. Green Light.',
   [
     '############################',
     '#..........................#',
     '#..........................#',
     '#..........................#',
-    '#............C.............#',
-    '#...........###.^#........E#',
-    '#S..............^#........##',
-    '########..##################',
-    '########^^##################',
+    '#..........................#',
+    '#..........................#',
+    '#S............C...........E#',
+    '#####..###..#####GG##D######',
+    '#####^^###^^#####^^#########',
   ],
   {
-    iceTiles: [
-      // Disguised Black Ice right before the first spike pit
-      { col: 5, row: 7, disguised: true },
-      { col: 6, row: 7, disguised: true },
-      { col: 7, row: 7, disguised: true },
-      // Gleaming icy runway beneath Checkpoint C leading into horizontal wall spikes
-      { col: 10, row: 7, disguised: false },
-      { col: 11, row: 7, disguised: false },
-      { col: 12, row: 7, disguised: false },
-      { col: 13, row: 7, disguised: false },
-      { col: 14, row: 7, disguised: false },
-      { col: 15, row: 7, disguised: false },
-      { col: 16, row: 7, disguised: false },
-    ],
+    watcherDoll: {
+      closedTicks: 105,
+      warningTicks: 30,
+      openTicks: 80,
+      fakeBlinkOnCycles: [2, 4],
+    },
     events: [
       {
-        id: 'ice-no-brakes-callout',
-        trigger: { type: 'enter_zone', minCol: 14, maxCol: 15, minRow: 6, maxRow: 6 },
+        id: 'doll-doorstep-freeze',
+        trigger: { type: 'enter_zone', minCol: 24, maxCol: 25 },
         action: {
-          type: 'spawn_tiles',
-          cells: [],
-          label: 'NO BRAKES!!',
-        },
-      },
-      {
-        id: 'ice-beat2-flash-freeze',
-        trigger: { type: 'enter_zone', minCol: 19, maxCol: 20 },
-        action: {
-          type: 'flash_freeze',
-          originCol: 19,
-          originRow: 7,
-          cells: [
-            { col: 18, row: 7 },
-            { col: 19, row: 7 },
-            { col: 20, row: 7 },
-            { col: 21, row: 7 },
-            { col: 22, row: 7 },
-            { col: 23, row: 7 },
-            { col: 24, row: 7 },
-            { col: 25, row: 7 },
-          ],
-          label: 'FLASH FREEZE!!',
-        },
-      },
-      {
-        id: 'ice-beat2-curling-strike',
-        trigger: { type: 'enter_zone', minCol: 19, maxCol: 20 },
-        action: {
-          type: 'spawn_curling_block',
-          col: 25,
-          row: 6,
-          dir: -1,
-          speed: 295,
-          label: 'STRIKE!!',
+          type: 'force_doll_open',
+          warningTicks: 22,
+          openTicks: 70,
+          label: 'FREEZE!!',
         },
       },
     ],

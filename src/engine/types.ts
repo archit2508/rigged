@@ -202,6 +202,7 @@ export type DeathCause =
   | 'size_crush'
   | 'shadow'
   | 'curling_block'
+  | 'watcher_doll'
   | 'pit'
   | 'void';
 
@@ -388,6 +389,12 @@ export type RoomEventAction =
     dir: -1 | 1;
     speed?: number;
     label?: string;
+  }
+  | {
+    type: 'force_doll_open';
+    warningTicks?: number;
+    openTicks?: number;
+    label?: string;
   };
 
 export interface RoomEvent {
@@ -464,6 +471,16 @@ export interface CurlingBlockDef {
   smugFace?: boolean; // Default true
 }
 
+export interface WatcherDollConfig {
+  closedTicks?: number; // Default 110
+  warningTicks?: number; // Default 30
+  openTicks?: number; // Default 85
+  graceTicks?: number; // Default 6
+  fakeBlinkOnCycles?: readonly number[]; // e.g. [2, 4]
+  fakeBlinkTicks?: number; // Default 14
+  fakeBlinkReopenTicks?: number; // Default 48
+}
+
 export interface RoomData {
   id: string;
   name: string;
@@ -486,6 +503,7 @@ export interface RoomData {
   shadowClones?: readonly ShadowCloneDef[]; // Optional Delayed Stalker / Real-Time Mirror Twin clones
   iceTiles?: readonly IceTileDef[]; // Optional Frictionless Ice / Disguised Black Ice tiles
   curlingBlocks?: readonly CurlingBlockDef[]; // Optional sliding Curling Ice Blocks
+  watcherDoll?: WatcherDollConfig; // Optional Peek-a-Boo Doll ("Red Light, Green Light")
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -611,4 +629,10 @@ export type SimEvent =
   | { type: 'ice_skid'; x: number; y: number; dir: 1 | -1 }
   | { type: 'flash_freeze'; x: number; y: number; label: string }
   | { type: 'curling_spawn'; x: number; y: number; label: string }
-  | { type: 'curling_shatter'; x: number; y: number };
+  | { type: 'curling_shatter'; x: number; y: number }
+  | { type: 'doll_warning'; label?: string }
+  | { type: 'doll_open'; label?: string }
+  | { type: 'doll_close' }
+  | { type: 'doll_fake_blink' }
+  | { type: 'doll_reopen' }
+  | { type: 'doll_zap'; toX: number; toY: number; oneEye: boolean };

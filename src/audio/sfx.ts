@@ -454,6 +454,40 @@ export class SoundEngine {
     this.playTone('sine', 1480, 880, 0.1, 0.1, 0.04);
   }
 
+  playDollWarning(): void {
+    // Cheerful toy-marimba double pip (660Hz, 880Hz) for "FREEZE SOON!"
+    this.playTone('triangle', 660, 660, 0.075, 0.14, 0);
+    this.playTone('triangle', 880, 880, 0.09, 0.15, 0.085);
+  }
+
+  playDollOpen(): void {
+    // Crisp cartoon chime-snap (1046Hz) + gentle toy thump for "DON'T MOVE!!"
+    this.playTone('triangle', 1046, 1080, 0.12, 0.17, 0);
+    this.playTone('sine', 160, 85, 0.1, 0.14, 0);
+  }
+
+  playDollClose(): void {
+    // Cheerful soft green-light chime ("GO!")
+    this.playTone('sine', 587, 880, 0.11, 0.12, 0);
+  }
+
+  playDollFakeBlink(): void {
+    // Cheeky brief green chime ("GO?")
+    this.playTone('sine', 659, 880, 0.08, 0.11, 0);
+  }
+
+  playDollReopen(): void {
+    // Playful cartoon record-scratch + cheeky high wink-ding ("SIKE!! PEEKING!!")
+    this.playNoise(0.08, 2600, 0.15, 0);
+    this.playTone('triangle', 1175, 1568, 0.14, 0.17, 0.04);
+  }
+
+  playDollZap(): void {
+    // Punchy retro arcade cartoon laser pew (1200Hz -> 260Hz) + bright comic star-ding!
+    this.playTone('sawtooth', 1200, 260, 0.18, 0.19, 0);
+    this.playTone('triangle', 1568, 2093, 0.14, 0.14, 0.08);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

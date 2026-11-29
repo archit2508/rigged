@@ -95,6 +95,13 @@ import {
   type IceTileState,
 } from './traps/iceSlideTrap.ts';
 
+import {
+  createWatcherDollState,
+  forceWatcherDollOpen,
+  stepWatcherDoll,
+  type WatcherDollState,
+} from './traps/watcherDollTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
@@ -107,6 +114,7 @@ export type {
 export type { JumpTokenState } from './traps/jumpTaxTrap.ts';
 export type { PlayerPoseSnapshot, ShadowCloneState } from './traps/shadowCloneTrap.ts';
 export type { CurlingBlockState, IceTileState } from './traps/iceSlideTrap.ts';
+export type { WatcherDollState } from './traps/watcherDollTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -189,6 +197,7 @@ export interface PlayerState {
   skidScrambling: boolean;
   skidTicks: number;
   iceJumpCarry: boolean;
+  statueFrozen: boolean;
   alive: boolean;
   won: boolean;
   deathCause?: DeathCause;
@@ -541,6 +550,7 @@ export class Simulation {
   shadowClones: ShadowCloneState[] = [];
   iceTiles: IceTileState[] = [];
   curlingBlocks: CurlingBlockState[] = [];
+  watcherDoll: WatcherDollState | null = null;
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -662,6 +672,7 @@ export class Simulation {
       skidScrambling: false,
       skidTicks: 0,
       iceJumpCarry: false,
+      statueFrozen: false,
       alive: true,
       won: false,
     };
@@ -694,6 +705,7 @@ export class Simulation {
     this.shadowClones = createShadowCloneStates(this.room.shadowClones);
     this.iceTiles = createIceTileStates(this.room.iceTiles);
     this.curlingBlocks = createCurlingBlockStates(this.room.curlingBlocks);
+    this.watcherDoll = createWatcherDollState(this.room.watcherDoll);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -1174,6 +1186,27 @@ export class Simulation {
       worldWidth: this.worldWidth,
       events,
     });
+    const dollZapped = stepWatcherDoll({
+      doll: this.watcherDoll,
+      hasMoved: this.hasMoved,
+      inputMask,
+      playerX: p.x,
+      playerY: p.y,
+      playerW: p.w,
+      playerH: p.h,
+      isCloaked: p.isCloaked,
+      events,
+    });
+    if (dollZapped) {
+      p.statueFrozen = false;
+      this.killPlayer('watcher_doll', events);
+      p.panic = true;
+      p.panicTicks = 22;
+      return events;
+    }
+    p.statueFrozen = Boolean(
+      this.watcherDoll?.freezeLocked && inputMask === 0 && p.alive && !p.won,
+    );
     if (this.hasMoved) {
       const currentPose: PlayerPoseSnapshot = {
         x: p.x,
@@ -2493,6 +2526,18 @@ export class Simulation {
         y: block.y + block.h * 0.5,
         label: act.label ?? 'STRIKE!!',
       });
+    } else if (act.type === 'force_doll_open') {
+      if (this.watcherDoll) {
+        forceWatcherDollOpen(
+          this.watcherDoll,
+          {
+            warningTicks: act.warningTicks,
+            openTicks: act.openTicks,
+            label: act.label,
+          },
+          events,
+        );
+      }
     }
   }
 

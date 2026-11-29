@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, ICE_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, DOLL_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -1531,6 +1531,71 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
   });
 
   it('Frictionless Ice Slide + Flash-Freeze Wave + Curling Ice Block + Horizontal Wall Spikes work deterministically at 60Hz and 28x9 Showcase is beatable', () => {
+    const ICE_SHOWCASE_ROOM: RoomData = {
+      id: 'test-ice-showcase',
+      name: 'ICE SLIDE TEST',
+      subtitle: 'Test',
+      cols: 28,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '############################',
+        '#..........................#',
+        '#..........................#',
+        '#..........................#',
+        '#............C.............#',
+        '#...........###.^#........E#',
+        '#S..............^#........##',
+        '########..##################',
+        '########^^##################',
+      ]),
+      iceTiles: [
+        { col: 5, row: 7, disguised: true },
+        { col: 6, row: 7, disguised: true },
+        { col: 7, row: 7, disguised: true },
+        { col: 10, row: 7, disguised: false },
+        { col: 11, row: 7, disguised: false },
+        { col: 12, row: 7, disguised: false },
+        { col: 13, row: 7, disguised: false },
+        { col: 14, row: 7, disguised: false },
+        { col: 15, row: 7, disguised: false },
+        { col: 16, row: 7, disguised: false },
+      ],
+      events: [
+        {
+          id: 'ice-beat2-flash-freeze',
+          trigger: { type: 'enter_zone', minCol: 19, maxCol: 20 },
+          action: {
+            type: 'flash_freeze',
+            originCol: 19,
+            originRow: 7,
+            cells: [
+              { col: 18, row: 7 },
+              { col: 19, row: 7 },
+              { col: 20, row: 7 },
+              { col: 21, row: 7 },
+              { col: 22, row: 7 },
+              { col: 23, row: 7 },
+              { col: 24, row: 7 },
+              { col: 25, row: 7 },
+            ],
+            label: 'FLASH FREEZE!!',
+          },
+        },
+        {
+          id: 'ice-beat2-curling-strike',
+          trigger: { type: 'enter_zone', minCol: 19, maxCol: 20 },
+          action: {
+            type: 'spawn_curling_block',
+            col: 25,
+            row: 6,
+            dir: -1,
+            speed: 295,
+            label: 'STRIKE!!',
+          },
+        },
+      ],
+    };
+
     // 1. Disguised Black Ice reveals on first contact ("SLIPPERY!!") and causes low-friction skidding
     const simBlackIce = new Simulation(ICE_SHOWCASE_ROOM);
     assert.equal(simBlackIce.iceTiles[0].revealed, false, 'Black Ice col 5 must start disguised');
@@ -1647,5 +1712,98 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     }
     assert.ok(sawCurlingShatter, 'Curling Ice Block must shatter cleanly when hitting col 17 divider wall');
     assert.ok(sawIceLandingSlide, 'Jumping while sliding on ice must preserve momentum and carry into a landing slide');
+  });
+
+  it('Peek-a-Boo Doll (WATCHER_DOLL) waits for first move, zaps movement on Red Light, fires Cycle #2 One-Eye Fake Blink, triggers force_doll_open, and clears 28x9 Showcase', () => {
+    // 1. Never ticks or kills before first movement input
+    const simIdle = new Simulation(DOLL_SHOWCASE_ROOM);
+    for (let t = 0; t < 180; t++) {
+      simIdle.step(0);
+    }
+    assert.equal(simIdle.status, 'playing');
+    assert.equal(simIdle.watcherDoll?.phase, 'closed');
+    assert.equal(simIdle.watcherDoll?.ticks, 0);
+
+    // 2. Moving during Red Light ('open' after graceTicks) triggers twin laser zap ('watcher_doll' death)!
+    const simZap = new Simulation(DOLL_SHOWCASE_ROOM);
+    let sawWarning = false;
+    let sawOpen = false;
+    let sawZap = false;
+    for (let t = 0; t < 180 && simZap.status === 'playing'; t++) {
+      // Tap right on tick 0 to start timer, wait until 'open' + freezeLocked, then move!
+      const mask = t === 0 || simZap.watcherDoll?.freezeLocked ? INPUT_RIGHT : 0;
+      for (const ev of simZap.step(mask)) {
+        if (ev.type === 'doll_warning') sawWarning = true;
+        if (ev.type === 'doll_open') sawOpen = true;
+        if (ev.type === 'doll_zap' && !ev.oneEye) sawZap = true;
+      }
+    }
+    assert.ok(sawWarning, 'Doll must emit doll_warning before opening');
+    assert.ok(sawOpen, 'Doll must emit doll_open');
+    assert.ok(sawZap, 'Moving while freezeLocked must emit twin-eye doll_zap');
+    assert.equal(simZap.status, 'dead');
+    assert.equal(simZap.player.deathCause, 'watcher_doll');
+
+    // 3. Cycle #2 fires fake_blink -> reopen ("SIKE!! PEEKING!!") with one-eye wink; moving during reopen fires oneEye zap!
+    const simPeek = new Simulation(DOLL_SHOWCASE_ROOM);
+    let sawFakeBlink = false;
+    let sawReopen = false;
+    let sawOneEyeZap = false;
+    let sawStatueFrozen = false;
+    for (let t = 0; t < 500 && simPeek.status === 'playing'; t++) {
+      // Start on tick 0, freeze cleanly through Cycle 1 & Cycle 2 open, then move during 'reopen' freezeLocked!
+      const isReopenLocked = simPeek.watcherDoll?.phase === 'reopen' && simPeek.watcherDoll.freezeLocked;
+      const mask = t === 0 || isReopenLocked ? INPUT_RIGHT : 0;
+      for (const ev of simPeek.step(mask)) {
+        if (ev.type === 'doll_fake_blink') sawFakeBlink = true;
+        if (ev.type === 'doll_reopen') sawReopen = true;
+        if (ev.type === 'doll_zap' && ev.oneEye) sawOneEyeZap = true;
+      }
+      if (simPeek.player.statueFrozen) sawStatueFrozen = true;
+    }
+    assert.ok(sawStatueFrozen, 'Holding still during Red Light must set player.statueFrozen = true');
+    assert.ok(sawFakeBlink, 'Cycle #2 must trigger doll_fake_blink');
+    assert.ok(sawReopen, 'Fake blink must snap into one-eye reopen (doll_reopen)');
+    assert.ok(sawOneEyeZap, 'Moving during one-eye peek must emit oneEye doll_zap');
+    assert.equal(simPeek.status, 'dead');
+
+    // 4. Full 60Hz deterministic clear of 28x9 DOLL_SHOWCASE_ROOM (including doorstep force_doll_open at col 24!)
+    const simWin = new Simulation(DOLL_SHOWCASE_ROOM);
+    let reachedCp = false;
+    let sawDoorstepForce = false;
+    for (let t = 0; t < 900 && simWin.status === 'playing'; t++) {
+      const doll = simWin.watcherDoll!;
+      const px = simWin.player.x / TILE_SIZE;
+      // Freeze cleanly whenever doll is opening (last 10 ticks), open, fake_blink (to avoid SIKE!), or reopen!
+      const danger =
+        doll.phase === 'open' ||
+        doll.phase === 'reopen' ||
+        doll.phase === 'fake_blink' ||
+        (doll.phase === 'opening' && doll.ticks >= (doll.overrideWarningTicks ?? doll.warningTicks) - 10);
+      let mask = 0;
+      if (!danger) {
+        mask = INPUT_RIGHT;
+        // Jump over pits (5-6), (10-11), Ghost Floor pit (17-18), and Delayed Spike (21)
+        if (
+          (px >= 4.0 && px <= 5.5) ||
+          (px >= 9.0 && px <= 10.5) ||
+          (px >= 16.0 && px <= 18.2) ||
+          (px >= 20.0 && px <= 21.8)
+        ) {
+          mask |= INPUT_JUMP;
+        }
+      }
+      for (const ev of simWin.step(mask)) {
+        if (ev.type === 'checkpoint') reachedCp = true;
+        if (ev.type === 'doll_warning' && ev.label === 'FREEZE!!') sawDoorstepForce = true;
+      }
+    }
+    assert.ok(reachedCp, 'Doll showcase clear must reach Checkpoint (14,6)');
+    assert.ok(sawDoorstepForce, 'Entering col 24 must trigger force_doll_open doorstep freeze');
+    assert.equal(
+      simWin.status,
+      'won',
+      `DOLL_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, cause=${simWin.player.deathCause})`,
+    );
   });
 });

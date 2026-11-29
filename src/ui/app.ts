@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { ICE_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { DOLL_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-ice') {
+      if (urlLevelId.toLowerCase() === 'showcase-doll') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseIce();
+        this.playShowcaseDoll();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 28x9 Frictionless Ice Slide + Flash-Freeze + Curling Block showcase stage */
-  playShowcaseIce(): void {
-    this.startPlayRoom(ICE_SHOWCASE_ROOM, true);
+  /** Playtest the 28x9 Peek-a-Boo Doll ("Red Light, Green Light") showcase stage */
+  playShowcaseDoll(): void {
+    this.startPlayRoom(DOLL_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5043,8 +5043,12 @@ export class RiggedApp {
       if (this.hitStopCountdown === 0 && this.pendingDeathBurst) {
         const b = this.pendingDeathBurst;
         this.pendingDeathBurst = null;
+        if (b.cause === 'watcher_doll' && this.sim.watcherDoll) {
+          this.sim.watcherDoll.laserTicks = 0;
+        }
         this.renderer.spawnDeathGibs(b.x, b.y, '#f95738', b.cause);
-        this.respawnCountdown = RESPAWN_TICKS; // 0.15s instant respawn after hit-stop!
+        // Give the player ~1.4s total on Peek-a-Boo Doll laser zaps so they clearly see what zapped them!
+        this.respawnCountdown = b.cause === 'watcher_doll' ? 56 : RESPAWN_TICKS;
       }
       return;
     }
@@ -5186,8 +5190,8 @@ export class RiggedApp {
         });
         if (this.failedRuns.length > 3) this.failedRuns.shift();
 
-        // Trigger 45ms crunchy hit-stop freeze frame before exploding into pixel gibs!
-        this.hitStopCountdown = HIT_STOP_TICKS;
+        // Trigger crunchy hit-stop freeze frame (longer on Peek-a-Boo Doll zap so twin lasers clearly register!)
+        this.hitStopCountdown = ev.cause === 'watcher_doll' ? 28 : HIT_STOP_TICKS;
         this.pendingDeathBurst = { x: ev.x, y: ev.y, cause: ev.cause };
         this.syncHudValues();
         this.syncXrayVisibility();
@@ -5776,6 +5780,28 @@ export class RiggedApp {
           soundEngine.playCurlingShatter();
           bridge.haptic('medium');
           break;
+        case 'doll_warning':
+          soundEngine.playDollWarning();
+          break;
+        case 'doll_open':
+          soundEngine.playDollOpen();
+          bridge.haptic('light');
+          break;
+        case 'doll_close':
+          soundEngine.playDollClose();
+          break;
+        case 'doll_fake_blink':
+          soundEngine.playDollFakeBlink();
+          break;
+        case 'doll_reopen':
+          soundEngine.playDollReopen();
+          bridge.haptic('medium');
+          break;
+        case 'doll_zap':
+          soundEngine.playDollZap();
+          bridge.haptic('heavy');
+          this.hitStopCountdown = Math.max(this.hitStopCountdown, 4);
+          break;
       }
     }
   }
@@ -5914,7 +5940,10 @@ export class RiggedApp {
       triggeredGravityFlips: this.triggeredGravityFlips,
       hitStopActive: this.hitStopCountdown > 0,
       hitStopFrame,
-      respawnFlash: this.respawnCountdown > 0 ? this.respawnCountdown / RESPAWN_TICKS : 0,
+      respawnFlash:
+        this.respawnCountdown > 0
+          ? Math.min(1, Math.min(this.respawnCountdown, RESPAWN_TICKS) / RESPAWN_TICKS)
+          : 0,
       paused: bgPaused,
       renderAlpha:
         bgPaused ||
