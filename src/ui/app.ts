@@ -917,12 +917,12 @@ export class RiggedApp {
 
             <div class="challenge-win-stats">
               <div class="challenge-win-stat s1">
-                <span class="challenge-win-stat-label">TIME</span>
-                <strong class="challenge-win-stat-value" id="challenge-win-stat-time">0.00s</strong>
+                <span class="challenge-win-stat-label">FIRST CLEAR</span>
+                <strong class="challenge-win-stat-value" id="challenge-win-stat-time">0.00s • 0 💀</strong>
               </div>
               <div class="challenge-win-stat s2">
-                <span class="challenge-win-stat-label">DEATHS</span>
-                <strong class="challenge-win-stat-value" id="challenge-win-stat-deaths">0</strong>
+                <span class="challenge-win-stat-label">BEST SPEEDRUN</span>
+                <strong class="challenge-win-stat-value" id="challenge-win-stat-deaths">0.00s • 0 💀</strong>
               </div>
             </div>
 
@@ -932,7 +932,7 @@ export class RiggedApp {
                 <button class="tool-btn challenge-win-faster-btn hidden" id="btn-watch-faster-runs" type="button">👻 Faster Runs</button>
               </div>
               <div class="challenge-win-secondary-row">
-                <button class="tool-btn" id="btn-replay-challenge" type="button">↻ Replay</button>
+                <button class="tool-btn" id="btn-replay-challenge" type="button">⚡ Speedrun Replay</button>
                 <button class="tool-btn hidden" id="btn-build-from-win" type="button">🛠️ Build Trap</button>
                 <button class="tool-btn challenge-win-home-btn" id="btn-home-from-win" type="button">🏠 Home</button>
               </div>
@@ -5388,6 +5388,18 @@ export class RiggedApp {
       const secs = (clearTicks / 60).toFixed(2);
       const code = this.activeRoom.code ? `#${this.activeRoom.code}` : '';
       const deathLabel = `${this.deathsInRoom} ${this.deathsInRoom === 1 ? 'death' : 'deaths'}`;
+      const statKey = this.activeRoom.code ? `code:${this.activeRoom.code}` : this.activeRoom.id;
+      const hadPriorClear = !isOwnBuild && Boolean(loadAllLevelStats()[statKey]);
+      const savedStats = !isOwnBuild
+        ? recordLevelBestStats(statKey, clearTicks, this.deathsInRoom)
+        : null;
+      const firstTicks = savedStats?.firstClearTicks ?? clearTicks;
+      const firstDeaths = savedStats?.firstClearDeaths ?? this.deathsInRoom;
+      const bestTicks = savedStats?.bestTicks ?? clearTicks;
+      const bestDeaths = savedStats?.bestDeaths ?? this.deathsInRoom;
+      const fmtStat = (ticks: number, deaths: number): string =>
+        `${(ticks / 60).toFixed(2)}s • ${deaths === 0 ? '🏆 0' : `${deaths} 💀`}`;
+
       this.els.challengeWinEyebrow.textContent = isOwnBuild
         ? `🛠️ TEST PREVIEW PASSED${code ? ` • ${code}` : ''}`
         : isDaily
@@ -5398,12 +5410,13 @@ export class RiggedApp {
       this.els.challengeWinTitle.textContent = this.activeRoom.name || 'Challenge Cleared!';
       this.els.challengeWinText.textContent = isOwnBuild
         ? `Preview cleared in ${secs}s (${deathLabel}) — not saved to player stats.`
-        : this.deathsInRoom === 0
-          ? `Flawless 0-death escape in ${secs}s! Dare your friends to beat it.`
-          : `Survived the traps in ${secs}s (${deathLabel}). Share your run or try for a faster clear!`;
-      this.els.challengeWinStatTime.textContent = `${secs}s`;
-      this.els.challengeWinStatDeaths.textContent =
-        this.deathsInRoom === 0 ? '🏆 0' : String(this.deathsInRoom);
+        : hadPriorClear
+          ? `Speedrun finished in ${secs}s (${deathLabel}). Your Blind First Clear stays locked!`
+          : this.deathsInRoom === 0
+            ? `Flawless 0-death First Clear in ${secs}s! Dare your friends to beat it.`
+            : `Blind First Clear locked in (${secs}s, ${deathLabel})! Dare a friend or chase a Best Speedrun.`;
+      this.els.challengeWinStatTime.textContent = fmtStat(firstTicks, firstDeaths);
+      this.els.challengeWinStatDeaths.textContent = fmtStat(bestTicks, bestDeaths);
       this.els.btnShareScorecardWin.classList.toggle('hidden', isOwnBuild);
       this.els.btnWatchFasterRuns.classList.add('hidden');
       this.els.btnBuildFromWin.classList.toggle('hidden', isOwnBuild || isDaily || isCommunity);

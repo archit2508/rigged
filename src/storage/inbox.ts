@@ -26,6 +26,10 @@ export interface CommunityRoomLocalStats {
 export interface LevelBestStats {
   bestTicks: number;
   bestDeaths: number;
+  /** Locked-in blind first-clear time (ticks at 60Hz); never overwritten by replays. */
+  firstClearTicks?: number;
+  /** Locked-in blind first-clear death count; never overwritten by replays. */
+  firstClearDeaths?: number;
 }
 
 export function loadInboxRooms(): InboxRoomRecord[] {
@@ -250,6 +254,8 @@ export function recordLevelBestStats(
   const next: LevelBestStats = {
     bestTicks: prev ? Math.min(prev.bestTicks, ticks) : ticks,
     bestDeaths: prev ? Math.min(prev.bestDeaths, deaths) : deaths,
+    firstClearTicks: prev ? (prev.firstClearTicks ?? prev.bestTicks) : ticks,
+    firstClearDeaths: prev ? (prev.firstClearDeaths ?? prev.bestDeaths) : deaths,
   };
   all[roomId] = next;
   getPlatformBridge().setStorage(LEVEL_STATS_KEY, JSON.stringify(all));

@@ -235,8 +235,8 @@ describe('Phase B — 4-Chapter 24-Level Campaign Integrity CUJs', () => {
     assert.ok(appTs.includes('activeCheckpointSnapshot'), 'App must persist activeCheckpointSnapshot across checkpoint respawns');
     assert.ok(
       appTs.includes('private levelTimerTicks = 0;') &&
-        appTs.includes('(this.levelTimerTicks / 60).toFixed(2)') &&
-        appTs.includes('const clearTicks = this.levelTimerTicks || this.sim.activeTicks || this.sim.tick;'),
+      appTs.includes('(this.levelTimerTicks / 60).toFixed(2)') &&
+      appTs.includes('const clearTicks = this.levelTimerTicks || this.sim.activeTicks || this.sim.tick;'),
       'Level timer must persist across deaths & checkpoint respawns until Exit (or manual full restart)',
     );
     assert.ok(appTs.includes('triggeredGravityFlips'), 'App must track triggeredGravityFlips for diegetic shimmer');
@@ -272,7 +272,7 @@ describe('Phase B — 4-Chapter 24-Level Campaign Integrity CUJs', () => {
     );
     assert.ok(
       appTs.includes('FINAL LEVEL CLEARED • ${clearedCount}/${totalRooms} LEVELS') &&
-        appTs.includes('CAMPAIGN COMPLETE • ${totalRooms}/${totalRooms} LEVELS'),
+      appTs.includes('CAMPAIGN COMPLETE • ${totalRooms}/${totalRooms} LEVELS'),
       'Completion modal must handle both partial and 24/24 full campaign clears cleanly',
     );
     assert.ok(
@@ -291,17 +291,26 @@ describe('Phase B — Mastery Stats, Pro Entitlement & LEVELS UI Contract Guards
     const s1 = recordLevelBestStats('ch2-1', 420, 3);
     assert.equal(s1.bestTicks, 420);
     assert.equal(s1.bestDeaths, 3);
+    assert.equal(s1.firstClearTicks, 420);
+    assert.equal(s1.firstClearDeaths, 3);
 
-    // Faster 0-death run improves both metrics
+    // Faster 0-death run improves Best Speedrun while keeping Blind First Clear permanently locked
     const s2 = recordLevelBestStats('ch2-1', 360, 0);
     assert.equal(s2.bestTicks, 360);
     assert.equal(s2.bestDeaths, 0);
+    assert.equal(s2.firstClearTicks, 420);
+    assert.equal(s2.firstClearDeaths, 3);
 
-    // Slower run does not overwrite personal bests
+    // Slower run does not overwrite personal bests or locked First Clear
     const s3 = recordLevelBestStats('ch2-1', 500, 2);
     assert.equal(s3.bestTicks, 360);
     assert.equal(s3.bestDeaths, 0);
-    assert.deepEqual(loadAllLevelStats()['ch2-1'], { bestTicks: 360, bestDeaths: 0 });
+    assert.deepEqual(loadAllLevelStats()['ch2-1'], {
+      bestTicks: 360,
+      bestDeaths: 0,
+      firstClearTicks: 420,
+      firstClearDeaths: 3,
+    });
 
     // Pro pack starts locked, unlocks via Share 1 Challenge viral unlock, and toggles cleanly
     assert.equal(isProPackUnlocked(), false);
