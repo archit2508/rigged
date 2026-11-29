@@ -1192,6 +1192,50 @@ export class GameRenderer {
           dy: ((ay - py) / dist) * activeSim.player.gravityDir,
         };
       }
+      const pCenterX =
+        activeSim.player.prevX +
+        (activeSim.player.x - activeSim.player.prevX) * playerAlpha +
+        activeSim.player.w * 0.5;
+      const pCenterY =
+        activeSim.player.prevY +
+        (activeSim.player.y - activeSim.player.prevY) * playerAlpha +
+        activeSim.player.h * 0.5;
+      let nearExit = false;
+      const exitRange = TILE_SIZE * 2.45;
+      for (let row = 0; row < activeSim.rows && !nearExit; row++) {
+        for (let col = minVisCol; col <= maxVisCol; col++) {
+          if (activeSim.tiles[tileIndex(col, row, activeSim.cols)] === Tile.EXIT) {
+            const ex = col * TILE_SIZE + TILE_SIZE * 0.5;
+            const ey = row * TILE_SIZE + TILE_SIZE * 0.5;
+            if (Math.hypot(ex - pCenterX, ey - pCenterY) <= exitRange) {
+              nearExit = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!nearExit) {
+        for (const rd of runningDoors) {
+          if (rd.phase === 'scurrying') continue;
+          const rx = rd.prevX + (rd.x - rd.prevX) * playerAlpha + TILE_SIZE * 0.5;
+          const ry = rd.prevY + (rd.y - rd.prevY) * playerAlpha + TILE_SIZE * 0.5;
+          if (Math.hypot(rx - pCenterX, ry - pCenterY) <= exitRange) {
+            nearExit = true;
+            break;
+          }
+        }
+      }
+      if (!nearExit) {
+        for (const fe of activeSim.fakeExits) {
+          if (fe.phase !== 'disguised') continue;
+          const fx = fe.col * TILE_SIZE + TILE_SIZE * 0.5;
+          const fy = fe.row * TILE_SIZE + TILE_SIZE * 0.5;
+          if (Math.hypot(fx - pCenterX, fy - pCenterY) <= exitRange) {
+            nearExit = true;
+            break;
+          }
+        }
+      }
       this.drawPlayer(
         ctx,
         activeSim.player,
@@ -1201,6 +1245,7 @@ export class GameRenderer {
         playerAlpha,
         hasActiveRing,
         tetherLook,
+        nearExit,
       );
 
       // Bright 2-frame impact ring on death hit-stop (zero full-canvas wash!)
@@ -3446,6 +3491,7 @@ export class GameRenderer {
     renderAlpha = 1,
     hasActiveRing = false,
     tetherLook: { dx: number; dy: number } | null = null,
+    nearExit = false,
   ): void {
     ctx.save();
     ctx.globalAlpha = p.isCloaked ? alpha * 0.42 : alpha;
@@ -3466,6 +3512,16 @@ export class GameRenderer {
     const jumpShrugSad = p.jumpShrugTicks > 0 && p.alive && !p.won;
     const jumpDebtScared =
       p.jumpsRemaining !== null && p.jumpsRemaining <= 0 && p.alive && !p.won;
+    const exitThumbsUp =
+      (p.won || nearExit) &&
+      p.alive &&
+      !jumpShrugSad &&
+      !jumpDebtScared &&
+      !pinballDizzy &&
+      !tetherTerrified &&
+      !ringTerrified &&
+      !p.panic &&
+      p.doorRejectCooldown === 0;
 
     const bob = p.onGround && Math.abs(p.vx) > 25 ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5 : 0;
     const tilt =
@@ -3504,6 +3560,37 @@ export class GameRenderer {
       ctx.lineTo(left + w + 7 * fs, armY - 3 * fs);
       ctx.lineTo(left + w + 11 * fs, armY - 10 * fs);
       ctx.stroke();
+    } else if (exitThumbsUp) {
+      // Premature celebration / victory double thumbs-up! (Instantly cancels if a trap grabs/scares hero!)
+      const bobHand = Math.sin(time * 0.014) * 1.4 * fs;
+      const armColor = this.palette.isDark ? '#fef3c7' : this.palette.ink;
+      const armY = top + h * 0.56;
+      ctx.strokeStyle = armColor;
+      ctx.lineWidth = 2.3 * Math.max(0.8, fs);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const side of [-1, 1]) {
+        const sx = side < 0 ? left : left + w;
+        const hx = sx + side * 8.5 * fs;
+        const hy = armY - 1.5 * fs + bobHand;
+        // Outstretched arm
+        ctx.beginPath();
+        ctx.moveTo(sx, armY);
+        ctx.lineTo(hx, hy);
+        ctx.stroke();
+        // Little fist + upright thumb!
+        ctx.fillStyle = bodyColor;
+        ctx.strokeStyle = armColor;
+        ctx.lineWidth = 1.6 * Math.max(0.75, fs);
+        ctx.beginPath();
+        ctx.arc(hx + side * 1.6 * fs, hy, 2.8 * fs, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(hx + side * 1.4 * fs, hy - 2.2 * fs);
+        ctx.lineTo(hx + side * 1.4 * fs, hy - 6.2 * fs);
+        ctx.stroke();
+      }
     }
 
     ctx.fillStyle = bodyColor;
@@ -3566,6 +3653,38 @@ export class GameRenderer {
         ctx.beginPath();
         ctx.arc(0, localTop + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
         ctx.stroke();
+      } else if (exitThumbsUp) {
+        // Looking directly at the user with a big cheeky smiley face while giving double thumbs-up!
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = this.palette.ink;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(-4.3, eyeY, 3.6, 0, Math.PI * 2);
+        ctx.arc(4.3, eyeY, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Centered pupils looking straight at the player/camera
+        ctx.fillStyle = this.palette.ink;
+        ctx.beginPath();
+        ctx.arc(-4.3, eyeY, 1.7, 0, Math.PI * 2);
+        ctx.arc(4.3, eyeY, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Happy sparkle glints
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-5, eyeY - 1.1, 0.85, 0, Math.PI * 2);
+        ctx.arc(3.6, eyeY - 1.1, 0.85, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Big cheeky smile
+        ctx.fillStyle = this.palette.ink;
+        ctx.beginPath();
+        ctx.arc(0, localTop + 17.5, 4.4, 0.1 * Math.PI, 0.9 * Math.PI);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-2.8, localTop + 17.8, 5.6, 1.5);
       } else if (jumpShrugSad) {
         // Looking straight at the user with a sad helpless face while shrugging ("NO JUMPS!!")
         ctx.fillStyle = '#ffffff';
