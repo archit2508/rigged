@@ -12,13 +12,17 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, JUMP_TAX_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, SHADOW_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
   getScissorsSettledTensionRatio,
 } from '../src/engine/traps/bungeeTetherTrap.ts';
 import { cycleBumperThrowDir } from '../src/engine/traps/hyperBumperTrap.ts';
+import {
+  buildShadowCloneVariant,
+  cycleShadowCloneVariant,
+} from '../src/engine/traps/shadowCloneTrap.ts';
 import { decodeRoomPayload, encodeRoomPayload } from '../src/levels/codec.ts';
 
 function makeWideRoom(id: string, rows: readonly string[], events?: RoomData['events']): RoomData {
@@ -1312,7 +1316,32 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     );
   });
 
-  it('Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT + TOLL_GATE) gates empty jumps with shrug, enforces debt exit check, and clears 27x9 Showcase', () => {
+  it('Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT + TOLL_GATE) gates empty jumps with shrug, enforces debt exit check, and clears 27x9 room', () => {
+    const JUMP_TAX_SHOWCASE_ROOM: RoomData = {
+      id: 'test-jumptax-inline',
+      name: 'JUMP TAX TEST',
+      cols: 27,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '###########################',
+        '#.........................#',
+        '#.........................#',
+        '#.........................#',
+        '#.........................#',
+        '#S........................#',
+        '####...........C.........E#',
+        '####.###..##..####..##..###',
+        '####^###^^##^^####^^##^^###',
+      ]),
+      jumpBudget: 2,
+      checkpointJumpRefills: { '15,6': 1 },
+      jumpTokens: [
+        { id: 'jt-b1-honest', col: 9, row: 4, amount: 1 },
+        { id: 'jt-b2-audit', col: 16, row: 4, amount: 1, isTaxAudit: true, auditPenalty: -2 },
+        { id: 'jt-b2-real', col: 20, row: 6, amount: 1 },
+      ],
+    };
+
     // 1. Empty-jump shrug at 0 jumps (refuses to jump, triggers jump_empty & jumpShrugTicks > 0)
     const simShrug = new Simulation(JUMP_TAX_SHOWCASE_ROOM);
     assert.equal(simShrug.player.jumpsRemaining, 2, 'Room must start with jumpBudget = 2');
@@ -1401,4 +1430,70 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
         `JUMP_TAX_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, jumps=${simWin.player.jumpsRemaining})`,
       );
     });
+
+  it('Shadow Clone (Delayed Stalker + Real-Time Mirror Twin) enforces anti-spawn-kill guard, kills on contact, supports Mirror bait, and clears 28x9 Showcase', () => {
+    // 0. All 3 reusable Builder-ready variants ('deja_vu' | 'mirror' | 'both') build cleanly & cycle
+    assert.equal(cycleShadowCloneVariant('deja_vu'), 'mirror');
+    assert.equal(cycleShadowCloneVariant('mirror'), 'both');
+    assert.equal(cycleShadowCloneVariant('both'), 'deja_vu');
+    const vDejaVu = buildShadowCloneVariant('deja_vu', { id: 'v1' });
+    assert.equal(vDejaVu.shadowClones.length, 1);
+    assert.equal(vDejaVu.shadowClones[0].mode, 'stalker');
+    assert.equal(vDejaVu.events.length, 0);
+    const vMirror = buildShadowCloneVariant('mirror', { id: 'v2', mirrorSpawnCol: 11, mirrorAxisCol: 6 });
+    assert.equal(vMirror.shadowClones.length, 1);
+    assert.equal(vMirror.shadowClones[0].mode, 'mirror');
+    const vBoth = buildShadowCloneVariant('both', { id: 'v3', mirrorSpawnCol: 11, mirrorAxisCol: 6 });
+    assert.equal(vBoth.shadowClones.length, 2);
+
+    // 1. Anti-spawn-kill guard: standing still at spawn for 90 ticks never activates or kills player
+    const simIdle = new Simulation(SHADOW_SHOWCASE_ROOM);
+    for (let t = 0; t < 90; t++) {
+      simIdle.step(0);
+    }
+    assert.equal(simIdle.status, 'playing', 'Standing still must never trigger spawn-kill from stalker');
+    assert.equal(simIdle.shadowClones[0].active, false, 'Stalker must stay inactive until player moves >= 72px');
+
+    // 2. Stalker activates after delay + escape distance and kills player who stops in its path ("OUTPLAYED YOURSELF!!")
+    const simStalk = new Simulation(SHADOW_SHOWCASE_ROOM);
+    let sawStalkSpawn = false;
+    let sawShadowKill = false;
+    for (let t = 0; t < 160 && simStalk.status === 'playing'; t++) {
+      const px = simStalk.player.x / TILE_SIZE;
+      // Walk right to col 3.5 then stop and wait for past-you to catch up!
+      const mask = px < 3.5 ? INPUT_RIGHT : 0;
+      for (const ev of simStalk.step(mask)) {
+        if (ev.type === 'shadow_spawn' && ev.mode === 'stalker') sawStalkSpawn = true;
+        if (ev.type === 'shadow_kill' && ev.mode === 'stalker') sawShadowKill = true;
+      }
+    }
+    assert.ok(sawStalkSpawn, 'Moving past 72px and delayTicks must spawn crimson Stalker Clone');
+    assert.ok(sawShadowKill, 'Standing in Stalker path must emit shadow_kill');
+    assert.equal(simStalk.status, 'dead');
+    assert.equal(simStalk.player.deathCause, 'shadow');
+
+    // 3. Beat 2 Mirror Twin ("MIRROR MATCH!!"): entering col 18 spawns violet Mirror Clone on-screen at Exit (25,6);
+    //    walking right without jumping baits the Mirror Clone straight into (21-22) spike pit ("BAITED!!"), then jump to Exit!
+    const simBeat2 = new Simulation(SHADOW_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 14, row: 6 },
+    });
+    let sawMirrorSpawn = false;
+    let sawBaited = false;
+    for (let t = 0; t < 260 && simBeat2.status === 'playing'; t++) {
+      const px = simBeat2.player.x / TILE_SIZE;
+      // Walk right to pit edge (20.8) without jumping so Mirror Clone drops into (21-22) spikes, then jump into Exit (25,6)!
+      const mask = INPUT_RIGHT | (px >= 20.8 && px <= 23.2 ? INPUT_JUMP : 0);
+      for (const ev of simBeat2.step(mask)) {
+        if (ev.type === 'shadow_spawn' && ev.mode === 'mirror') sawMirrorSpawn = true;
+        if (ev.type === 'shadow_baited') sawBaited = true;
+      }
+    }
+    assert.ok(sawMirrorSpawn, 'Entering col 18 must spawn Mirror Clone on-screen out of Exit (25,6)');
+    assert.ok(sawBaited, 'Walking right must bait Mirror Clone into (21-22) spike pit ("BAITED!!")');
+    assert.equal(
+      simBeat2.status,
+      'won',
+      `Beat 2 must cleanly clear to Exit (25,6) after baiting Mirror Clone (got ${simBeat2.status} at px=${(simBeat2.player.x / TILE_SIZE).toFixed(1)})`,
+    );
+  });
 });

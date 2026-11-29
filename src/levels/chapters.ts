@@ -7,6 +7,7 @@ import {
   type JumpTokenDef,
   type RoomData,
   type RoomEvent,
+  type ShadowCloneDef,
   type SizeRayDef,
   type TetherAnchorDef,
   type TetherScissorsDef,
@@ -14,6 +15,7 @@ import {
 } from '../engine/types.ts';
 import type { LevelPack } from '../services/types.ts';
 import { BOOTCAMP_ROOMS, parseAsciiRoom } from './bootcamp.ts';
+import { buildShadowCloneVariant } from '../engine/traps/shadowCloneTrap.ts';
 
 function makeLevel(
   id: string,
@@ -32,6 +34,7 @@ function makeLevel(
     jumpBudget?: number;
     jumpTokens?: readonly JumpTokenDef[];
     checkpointJumpRefills?: Readonly<Record<string, number>>;
+    shadowClones?: readonly ShadowCloneDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -54,46 +57,51 @@ function makeLevel(
     jumpBudget: extra?.jumpBudget,
     jumpTokens: extra?.jumpTokens,
     checkpointJumpRefills: extra?.checkpointJumpRefills,
+    shadowClones: extra?.shadowClones,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
+const SHOWCASE_SHADOW_BUNDLE = buildShadowCloneVariant('both', {
+  id: 'sc-showcase',
+  delayTicks: 52,
+  minEscapeDistPx: 72,
+  stalkerLabel: 'DEJA VU!!',
+  mirrorSpawnCol: 25,
+  mirrorSpawnRow: 6,
+  mirrorAxisCol: 22,
+  mirrorTriggerMinCol: 17,
+  mirrorTriggerMaxCol: 19,
+  mirrorLabel: 'MIRROR MATCH!!',
+});
+
 /**
- * Dedicated 27x9 playtest showcase stage for Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT).
- * Beat 1: Start (1,5) on raised ledge -> walk off Gap 1 (col 4) for 0 jumps! Pit 2 (8-9) with honest +1 JUMP at (9,4)
- *         -> Pit 3 (12-13) -> Checkpoint C at (15,6) guaranteeing at least 1 jump.
- * Beat 2: Tempting TAX AUDIT!! -2 mimic coin hovers at (16,4) above the Checkpoint island — greedy players who jump up
- *         to grab it get audited into DEBT!! (-2). Smart players ignore it, jump Pit 4 (18-19) cleanly onto the safe
- *         middle island to grab the real honest +1 JUMP at (20,6), and clear Pit 5 (22-23) into Exit (25,6)!
- * Accessible via `?level=showcase-jumptax` or `window.__RIGGED_APP__.playShowcaseJumpTax()`.
+ * Dedicated 28x9 playtest showcase stage for Shadow Clone (Delayed Stalker + Real-Time Mirror Twin).
+ * Beat 1: Start (1,6) with Delayed Stalker (delayTicks: 52, "DEJA VU!!") -> jump pit (5-6) -> Fake Exit at (11,6) ->
+ *         U-turn left and leap OVER your own charging Shadow Clone to climb (8,5) -> upper platform (3-6,4) -> Checkpoint (14,6)!
+ * Beat 2: Entering col 17 triggers "MIRROR MATCH!!" (Mirror Clone bursting out of Exit at (25,6), axisCol: 22).
+ *         Walk right without jumping to bait the Mirror Clone straight into the (21-22) spike pit ("BAITED!!"), then jump into Exit (25,6)!
+ * Accessible via `?level=showcase-shadow` or `window.__RIGGED_APP__.playShowcaseShadow()`.
  */
-export const JUMP_TAX_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-jumptax',
-  'JUMP TAX SHOWCASE',
-  'Every jump costs you.',
+export const SHADOW_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-shadow',
+  'SHADOW CLONE SHOWCASE',
+  'Your past self hunts you.',
   [
-    '###########################',
-    '#.........................#',
-    '#.........................#',
-    '#.........................#',
-    '#.........................#',
-    '#S........................#',
-    '####...........C.........E#',
-    '####.###..##..####..##..###',
-    '####^###^^##^^####^^##^^###',
+    '############################',
+    '#..........................#',
+    '#..........................#',
+    '#..........................#',
+    '#..####....................#',
+    '#.......##.................#',
+    '#S.........F..C..........E.#',
+    '#####..##############..#####',
+    '#####^^##############^^#####',
   ],
   {
-    jumpBudget: 2,
-    checkpointJumpRefills: { '15,6': 1 },
-    jumpTokens: [
-      // Beat 1: Honest "+1 JUMP" refill hovering above Pit 2 (8-9)
-      { id: 'jt-b1-honest', col: 9, row: 4, amount: 1 },
-      // Beat 2: Rage-Bait Twist! Tempting disguised "+1 JUMP" above Checkpoint island (16,4) -> "TAX AUDIT!! -2" (DEBT!!)
-      { id: 'jt-b2-audit', col: 16, row: 4, amount: 1, isTaxAudit: true, auditPenalty: -2 },
-      // Beat 2: Real honest "+1 JUMP" tucked low at (20,6) on the safe middle island!
-      { id: 'jt-b2-real', col: 20, row: 6, amount: 1 },
-    ],
+    shadowClones: SHOWCASE_SHADOW_BUNDLE.shadowClones,
+    events: SHOWCASE_SHADOW_BUNDLE.events,
   },
 );
 

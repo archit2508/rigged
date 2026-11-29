@@ -416,6 +416,18 @@ export class SoundEngine {
     this.playTone('sawtooth', 260, 96, 0.24, 0.2, 0.1);
   }
 
+  playShadowSpawn(): void {
+    // Low eerie reverse-sweep (90Hz -> 320Hz) + dark filtered smoke whoosh!
+    this.playTone('sawtooth', 90, 320, 0.18, 0.18, 0);
+    this.playNoise(0.2, 620, 0.16, 0.02);
+  }
+
+  playShadowBaited(): void {
+    // Crisp violet smoke pop + cheeky ding when Mirror Twin is baited into spikes!
+    this.playNoise(0.09, 1400, 0.14, 0);
+    this.playTone('triangle', 660, 1180, 0.14, 0.15, 0.02);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

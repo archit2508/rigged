@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { JUMP_TAX_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { SHADOW_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-jumptax') {
+      if (urlLevelId.toLowerCase() === 'showcase-shadow') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseJumpTax();
+        this.playShowcaseShadow();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 27x9 Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT) showcase stage */
-  playShowcaseJumpTax(): void {
-    this.startPlayRoom(JUMP_TAX_SHOWCASE_ROOM, true);
+  /** Playtest the 28x9 Shadow Clone (Delayed Stalker + Mirror Twin) showcase stage */
+  playShowcaseShadow(): void {
+    this.startPlayRoom(SHADOW_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5739,6 +5739,14 @@ export class RiggedApp {
         case 'door_in_debt':
           soundEngine.playDoorTooBig();
           bridge.haptic('medium');
+          break;
+        case 'shadow_spawn':
+          soundEngine.playShadowSpawn();
+          bridge.haptic('medium');
+          break;
+        case 'shadow_baited':
+          soundEngine.playShadowBaited();
+          bridge.haptic('light');
           break;
       }
     }

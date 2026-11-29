@@ -200,6 +200,7 @@ export type DeathCause =
   | 'fake_exit'
   | 'shrink_ring'
   | 'size_crush'
+  | 'shadow'
   | 'pit'
   | 'void';
 
@@ -359,6 +360,17 @@ export type RoomEventAction =
     type: 'jump_tax_delta';
     delta: number;
     label?: string;
+  }
+  | {
+    type: 'spawn_shadow';
+    id?: string;
+    mode: 'stalker' | 'mirror';
+    delayTicks?: number;
+    spawnCol?: number;
+    spawnRow?: number;
+    axisCol?: number;
+    minEscapeDistPx?: number;
+    label?: string;
   };
 
 export interface RoomEvent {
@@ -406,6 +418,19 @@ export interface JumpTokenDef {
   auditPenalty?: number; // Default -2
 }
 
+export type ShadowCloneVariant = 'deja_vu' | 'mirror' | 'both';
+
+export interface ShadowCloneDef {
+  id: string;
+  mode: 'stalker' | 'mirror';
+  delayTicks?: number; // Default 55 (for 'stalker')
+  spawnCol?: number; // For 'mirror'
+  spawnRow?: number; // For 'mirror'
+  axisCol?: number; // Mirror axis column (for 'mirror')
+  minEscapeDistPx?: number; // Default 72 (anti-spawn-kill guard for 'stalker')
+  label?: string;
+}
+
 export interface RoomData {
   id: string;
   name: string;
@@ -425,6 +450,7 @@ export interface RoomData {
   jumpBudget?: number; // Optional Jump Tax starting budget (undefined = unlimited)
   jumpTokens?: readonly JumpTokenDef[]; // Optional "+1 JUMP" & Tax Audit mimic coins
   checkpointJumpRefills?: Readonly<Record<string, number>>; // Optional "col,row" -> refillJumps on Checkpoint
+  shadowClones?: readonly ShadowCloneDef[]; // Optional Delayed Stalker / Real-Time Mirror Twin clones
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -542,4 +568,7 @@ export type SimEvent =
   | { type: 'jump_token_collect'; x: number; y: number; amount: number; remaining: number }
   | { type: 'jump_tax_audit'; x: number; y: number; penalty: number; remaining: number }
   | { type: 'jump_tax_toll'; x: number; y: number; delta: number; remaining: number; label: string }
-  | { type: 'door_in_debt'; x: number; y: number; remaining: number };
+  | { type: 'door_in_debt'; x: number; y: number; remaining: number }
+  | { type: 'shadow_spawn'; mode: 'stalker' | 'mirror'; x: number; y: number; label: string }
+  | { type: 'shadow_baited'; x: number; y: number }
+  | { type: 'shadow_kill'; mode: 'stalker' | 'mirror'; x: number; y: number };

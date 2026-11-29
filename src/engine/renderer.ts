@@ -33,6 +33,7 @@ import {
   type PopWallState,
   type ReverseZoneState,
   type RunningDoorState,
+  type ShadowCloneState,
   type ShrinkRingState,
   type SideSpikeState,
   type SizeRayState,
@@ -657,6 +658,44 @@ export class GameRenderer {
             this.addPop(ev.x, ev.y - 30, 'PAY YOUR DEBT!!', '#dc2626');
           }
           break;
+        case 'shadow_spawn':
+          this.addShake(0.42);
+          this.spawnBurst(
+            ev.x,
+            ev.y,
+            16,
+            ev.mode === 'mirror' ? '#a855f7' : '#dc2626',
+            200,
+            24,
+            140,
+          );
+          if (!silentPops) {
+            this.addPop(
+              ev.x,
+              ev.y - 30,
+              ev.label,
+              ev.mode === 'mirror' ? '#9333ea' : '#dc2626',
+            );
+          }
+          break;
+        case 'shadow_baited':
+          this.addShake(0.32);
+          this.spawnBurst(ev.x, ev.y, 18, '#c084fc', 210, 24, 150);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 26, 'BAITED!!', '#9333ea');
+          }
+          break;
+        case 'shadow_kill':
+          this.addShake(0.6);
+          if (!silentPops) {
+            this.addPop(
+              ev.x,
+              ev.y - 32,
+              ev.mode === 'mirror' ? 'MIRRORED!!' : 'OUTPLAYED YOURSELF!!',
+              ev.mode === 'mirror' ? '#9333ea' : '#dc2626',
+            );
+          }
+          break;
       }
     }
   }
@@ -1130,6 +1169,9 @@ export class GameRenderer {
     }
     for (const jt of activeSim.jumpTokens) {
       this.drawJumpToken(ctx, jt, opts.frameTime);
+    }
+    for (const sc of activeSim.shadowClones) {
+      this.drawShadowClone(ctx, sc, opts.frameTime, renderAlpha, activeSim.worldHeight);
     }
     if (opts.mode === 'play' && activeSim.player.pinballTrail.length > 0) {
       this.drawPinballTrail(ctx, activeSim.player);
@@ -3128,6 +3170,124 @@ export class GameRenderer {
       ctx.fillStyle = '#ffffff';
       ctx.fillText(`+${jt.amount} JUMP`, cx, pillY + 0.5);
     }
+    ctx.restore();
+  }
+
+  private drawShadowClone(
+    ctx: CanvasRenderingContext2D,
+    c: ShadowCloneState,
+    time: number,
+    renderAlpha = 1,
+    worldHeight = WORLD_HEIGHT,
+  ): void {
+    if (!c.active || !c.alive) return;
+    const isMirror = c.mode === 'mirror';
+    const rx = c.prevX + (c.x - c.prevX) * renderAlpha;
+    const ry = c.prevY + (c.y - c.prevY) * renderAlpha;
+    const cx = rx + c.w * 0.5;
+    const cy = ry + c.h * 0.5;
+
+    ctx.save();
+
+    // 1. Mode-specific backdrop visual cue (dotted crimson trail OR electric-violet mirror axis!)
+    if (!isMirror && c.trail.length > 1) {
+      ctx.strokeStyle = 'rgba(220, 38, 38, 0.65)';
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      for (let i = 0; i < c.trail.length; i++) {
+        const pt = c.trail[i];
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.lineTo(cx, cy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (isMirror) {
+      // Pulsing vertical electric-violet dashed mirror-axis line! (Frame 3)
+      ctx.strokeStyle = `rgba(168, 85, 247, ${(0.45 + Math.sin(time * 0.01) * 0.18).toFixed(2)})`;
+      ctx.lineWidth = 2.6;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.moveTo(c.axisX, TILE_SIZE);
+      ctx.lineTo(c.axisX, worldHeight - TILE_SIZE);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 2. Dark wispy speed/smoke flames trailing behind the clone
+    const auraColor = isMirror ? '#9333ea' : '#dc2626';
+    const wispColor = isMirror ? 'rgba(192, 132, 252, 0.55)' : 'rgba(220, 38, 38, 0.5)';
+    const wispDir = -c.facing;
+    for (let i = 0; i < 3; i++) {
+      const wave = Math.sin(time * 0.02 + i * 2.1) * 4;
+      const wx = cx + wispDir * (12 + i * 7);
+      const wy = cy - 6 + i * 6 + wave * 0.4;
+      ctx.fillStyle = wispColor;
+      ctx.beginPath();
+      ctx.ellipse(wx, wy, 7 - i * 1.4, 3.8 - i * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 3. Obsidian body with glowing aura/outline & spawn pop scale
+    const spawnScale =
+      c.spawnAnimTicks > 0 ? 1 + Math.sin((c.spawnAnimTicks / 16) * Math.PI) * 0.35 : 1;
+    const anchorY = c.gravityDir === 1 ? ry + c.h : ry;
+    ctx.translate(cx, anchorY);
+    if (c.gravityDir === -1) ctx.scale(1, -1);
+    ctx.scale(c.scaleX * spawnScale, c.scaleY * spawnScale);
+
+    const w = c.w;
+    const h = c.h;
+    const left = -w * 0.5;
+    const top = -h;
+
+    // Outer neon glow halo
+    ctx.fillStyle = isMirror ? 'rgba(147, 51, 234, 0.32)' : 'rgba(220, 38, 38, 0.30)';
+    ctx.beginPath();
+    ctx.roundRect(left - 3, top - 3, w + 6, h + 4, 8);
+    ctx.fill();
+
+    // Little shadow feet
+    ctx.fillStyle = '#0f0a0e';
+    ctx.fillRect(-7, -3, 5, 4);
+    ctx.fillRect(2, -3, 5, 4);
+
+    // Obsidian body + glowing crimson/violet outline
+    ctx.fillStyle = '#181116';
+    ctx.strokeStyle = auraColor;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.roundRect(left, top, w, h - 2, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Sharp glowing slanted evil eyes + cheeky grin!
+    const eyeY = top + 11;
+    const look = c.facing * 1.8;
+    ctx.fillStyle = isMirror ? '#e0f2fe' : '#fecaca';
+    ctx.beginPath();
+    // Slanted evil triangular-almond eyes
+    ctx.moveTo(-7.5 + look, eyeY - 3.5);
+    ctx.lineTo(-1.5 + look, eyeY - 0.5);
+    ctx.lineTo(-6.5 + look, eyeY + 2.5);
+    ctx.closePath();
+    ctx.moveTo(7.5 + look, eyeY - 3.5);
+    ctx.lineTo(1.5 + look, eyeY - 0.5);
+    ctx.lineTo(6.5 + look, eyeY + 2.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Wide evil grin
+    ctx.fillStyle = isMirror ? '#e0f2fe' : '#ffffff';
+    ctx.strokeStyle = auraColor;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(look * 0.3, top + 17.5, 4.6, 0.1 * Math.PI, 0.9 * Math.PI);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
     ctx.restore();
   }
 

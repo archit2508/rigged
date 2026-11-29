@@ -69,6 +69,15 @@ import {
   type JumpTokenState,
 } from './traps/jumpTaxTrap.ts';
 
+import {
+  createShadowCloneState,
+  createShadowCloneStates,
+  snapshotShadowClones,
+  stepShadowClones,
+  type PlayerPoseSnapshot,
+  type ShadowCloneState,
+} from './traps/shadowCloneTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
@@ -79,6 +88,7 @@ export type {
   WindFanState,
 } from './traps/sizeRayTrap.ts';
 export type { JumpTokenState } from './traps/jumpTaxTrap.ts';
+export type { PlayerPoseSnapshot, ShadowCloneState } from './traps/shadowCloneTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -496,6 +506,8 @@ export class Simulation {
   windFans: WindFanState[] = [];
   crackedFloors: CrackedFloorState[] = [];
   jumpTokens: JumpTokenState[] = [];
+  playerHistory: PlayerPoseSnapshot[] = [];
+  shadowClones: ShadowCloneState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -640,6 +652,8 @@ export class Simulation {
     this.windFans = createWindFanStates(this.room.windFans);
     this.crackedFloors = createCrackedFloorStates(this.room.crackedFloors);
     this.jumpTokens = createJumpTokenStates(this.room.jumpTokens);
+    this.playerHistory = [];
+    this.shadowClones = createShadowCloneStates(this.room.shadowClones);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -801,6 +815,7 @@ export class Simulation {
     snapshotCloakTiles(this.cloakTiles);
     snapshotShrinkRings(this.shrinkRings);
     snapshotTetherAnchors(this.tetherAnchors);
+    snapshotShadowClones(this.shadowClones);
 
     this.tick++;
     if (!this.hasMoved && inputMask !== 0) {
@@ -1029,6 +1044,31 @@ export class Simulation {
       p,
       events,
     });
+    if (this.hasMoved) {
+      const currentPose: PlayerPoseSnapshot = {
+        x: p.x,
+        y: p.y,
+        w: p.w,
+        h: p.h,
+        facing: p.facing,
+        gravityDir: p.gravityDir,
+        scaleX: p.scaleX,
+        scaleY: p.scaleY,
+      };
+      this.playerHistory.push(currentPose);
+      stepShadowClones({
+        clones: this.shadowClones,
+        playerHistory: this.playerHistory,
+        playerPose: currentPose,
+        inputMask,
+        tiles: this.tiles,
+        cols: this.cols,
+        rows: this.rows,
+        worldWidth: this.worldWidth,
+        worldHeight: this.worldHeight,
+        events,
+      });
+    }
     if (!p.alive) return events;
 
     // Trigger split-second O_O panic expression whenever ANY nearby trap activates!
@@ -2273,6 +2313,30 @@ export class Simulation {
         remaining: p.jumpsRemaining,
         label: act.label ?? `TOLL PAID! ${act.delta}`,
       });
+    } else if (act.type === 'spawn_shadow') {
+      const clone = createShadowCloneState(
+        {
+          id: act.id ?? `shadow-${this.shadowClones.length + 1}`,
+          mode: act.mode,
+          delayTicks: act.delayTicks,
+          spawnCol: act.spawnCol,
+          spawnRow: act.spawnRow,
+          axisCol: act.axisCol,
+          minEscapeDistPx: act.minEscapeDistPx,
+          label: act.label,
+        },
+        this.playerHistory.length,
+      );
+      this.shadowClones.push(clone);
+      if (clone.mode === 'mirror') {
+        events.push({
+          type: 'shadow_spawn',
+          mode: 'mirror',
+          x: clone.x + clone.w * 0.5,
+          y: clone.y + clone.h * 0.5,
+          label: clone.label ?? 'MIRROR MATCH!!',
+        });
+      }
     }
   }
 
@@ -2452,6 +2516,32 @@ export class Simulation {
     }
     if (ringOutcome === 'phase') {
       p.smugTicks = 36;
+    }
+
+    // Active Shadow Clones (forgiving 4px inner hitbox after initial spawn telegraph)
+    for (const c of this.shadowClones) {
+      if (!c.active || !c.alive || c.spawnAnimTicks > 4) continue;
+      if (
+        this.rectsOverlap(
+          p.x + 4,
+          p.y + 4,
+          Math.max(4, p.w - 8),
+          Math.max(4, p.h - 8),
+          c.x + 4,
+          c.y + 4,
+          Math.max(4, c.w - 8),
+          Math.max(4, c.h - 8),
+        )
+      ) {
+        events.push({
+          type: 'shadow_kill',
+          mode: c.mode,
+          x: p.x + p.w * 0.5,
+          y: p.y + p.h * 0.5,
+        });
+        this.killPlayer('shadow', events);
+        return true;
+      }
     }
 
     return false;
