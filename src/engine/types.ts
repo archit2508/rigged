@@ -354,6 +354,11 @@ export type RoomEventAction =
   | {
     type: 'attach_tether';
     anchorId: string;
+  }
+  | {
+    type: 'jump_tax_delta';
+    delta: number;
+    label?: string;
   };
 
 export interface RoomEvent {
@@ -392,6 +397,15 @@ export interface CrackedFloorDef {
   disguised?: boolean;
 }
 
+export interface JumpTokenDef {
+  id: string;
+  col: number;
+  row: number;
+  amount?: number; // Default +1
+  isTaxAudit?: boolean; // Disguised as "+1 JUMP" until touched -> "TAX AUDIT!! -2"
+  auditPenalty?: number; // Default -2
+}
+
 export interface RoomData {
   id: string;
   name: string;
@@ -408,6 +422,9 @@ export interface RoomData {
   sizeRays?: readonly SizeRayDef[]; // Optional Giant / Tiny laser rays
   windFans?: readonly WindFanDef[]; // Optional wall-mounted wind fans
   crackedFloors?: readonly CrackedFloorDef[]; // Optional heavy-breakable floor bricks
+  jumpBudget?: number; // Optional Jump Tax starting budget (undefined = unlimited)
+  jumpTokens?: readonly JumpTokenDef[]; // Optional "+1 JUMP" & Tax Audit mimic coins
+  checkpointJumpRefills?: Readonly<Record<string, number>>; // Optional "col,row" -> refillJumps on Checkpoint
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -464,6 +481,7 @@ export interface CheckpointSnapshot {
   speedScale: number;
   physicsModTicks: number;
   sizeMode?: PlayerSizeMode;
+  jumpsRemaining?: number | null;
 }
 
 export type SimEvent =
@@ -518,4 +536,10 @@ export type SimEvent =
   }
   | { type: 'door_too_big'; x: number; y: number }
   | { type: 'wind_gust'; x: number; y: number; dir: -1 | 1; tinyBlown: boolean }
-  | { type: 'cracked_floor_break'; col: number; row: number; x: number; y: number };
+  | { type: 'cracked_floor_break'; col: number; row: number; x: number; y: number }
+  | { type: 'jump_empty'; x: number; y: number; inDebt: boolean }
+  | { type: 'jump_tax_spent'; x: number; y: number; remaining: number }
+  | { type: 'jump_token_collect'; x: number; y: number; amount: number; remaining: number }
+  | { type: 'jump_tax_audit'; x: number; y: number; penalty: number; remaining: number }
+  | { type: 'jump_tax_toll'; x: number; y: number; delta: number; remaining: number; label: string }
+  | { type: 'door_in_debt'; x: number; y: number; remaining: number };

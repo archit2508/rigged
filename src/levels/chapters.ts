@@ -4,6 +4,7 @@ import {
   type CloakTileDef,
   type CrackedFloorDef,
   type HyperBumperDef,
+  type JumpTokenDef,
   type RoomData,
   type RoomEvent,
   type SizeRayDef,
@@ -28,6 +29,9 @@ function makeLevel(
     sizeRays?: readonly SizeRayDef[];
     windFans?: readonly WindFanDef[];
     crackedFloors?: readonly CrackedFloorDef[];
+    jumpBudget?: number;
+    jumpTokens?: readonly JumpTokenDef[];
+    checkpointJumpRefills?: Readonly<Record<string, number>>;
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -47,64 +51,48 @@ function makeLevel(
     sizeRays: extra?.sizeRays,
     windFans: extra?.windFans,
     crackedFloors: extra?.crackedFloors,
+    jumpBudget: extra?.jumpBudget,
+    jumpTokens: extra?.jumpTokens,
+    checkpointJumpRefills: extra?.checkpointJumpRefills,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
 /**
- * Dedicated 28x9 playtest showcase stage for Giant/Tiny Ray (SIZE_RAY) + Wall Wind Fan (WIND_FAN) + Cracked Floor.
- * Beat 1: Unavoidable GROW ↑ at col 4 -> Giant stomps toward Checkpoint gate (cols 11-12) or breaks CRACKED_FLOOR (8-9,7)
- *         or jumps into tempting cyan Lying Shrink at col 8 ("SIKE!! MEGA!!") -> jump up at col 6 into real SHRINK (normal)
- *         to walk safely under lying_shrink & across cracked floor into Checkpoint (13,6)!
- * Beat 2: SHRINK ↓ (tiny) at col 15 -> thick brick crawl tunnel (cols 18-22) with wall-mounted pulsing WIND_FAN at (26,4)
- *         blowing "TOO LIGHT!! WHOOSH!!" swirls toward spikes (16-17) -> time the fan lull to Exit (25,6)!
- * Accessible via `?level=showcase-size` or `window.__RIGGED_APP__.playShowcaseSize()`.
+ * Dedicated 27x9 playtest showcase stage for Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT).
+ * Beat 1: Start (1,5) on raised ledge -> walk off Gap 1 (col 4) for 0 jumps! Pit 2 (8-9) with honest +1 JUMP at (9,4)
+ *         -> Pit 3 (12-13) -> Checkpoint C at (15,6) guaranteeing at least 1 jump.
+ * Beat 2: Tempting TAX AUDIT!! -2 mimic coin hovers at (16,4) above the Checkpoint island — greedy players who jump up
+ *         to grab it get audited into DEBT!! (-2). Smart players ignore it, jump Pit 4 (18-19) cleanly onto the safe
+ *         middle island to grab the real honest +1 JUMP at (20,6), and clear Pit 5 (22-23) into Exit (25,6)!
+ * Accessible via `?level=showcase-jumptax` or `window.__RIGGED_APP__.playShowcaseJumpTax()`.
  */
-export const SIZE_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-size',
-  'SIZE RAY SHOWCASE',
-  'Size matters.',
+export const JUMP_TAX_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-jumptax',
+  'JUMP TAX SHOWCASE',
+  'Every jump costs you.',
   [
-    '############################',
-    '#..................####....#',
-    '#..................####....#',
-    '#..................####....#',
-    '#..................####....#',
-    '#..........##......####....#',
-    '#S...........C...........E.#',
-    '################..##########',
-    '#######^^^######^^##########',
+    '###########################',
+    '#.........................#',
+    '#.........................#',
+    '#.........................#',
+    '#.........................#',
+    '#S........................#',
+    '####...........C.........E#',
+    '####.###..##..####..##..###',
+    '####^###^^##^^####^^##^^###',
   ],
   {
-    sizeRays: [
-      // Beat 1: Unavoidable GROW ↑ beam at col 4
-      { id: 'sr-b1-grow', col: 4, topRow: 1, bottomRow: 6, mode: 'grow' },
-      // Beat 1 Real escape: SHRINK ↓ (exactTarget: 'normal') high at col 6 (jump up as Giant!)
-      { id: 'sr-b1-real', col: 6, topRow: 1, bottomRow: 4, mode: 'shrink', exactTarget: 'normal' },
-      // Beat 1 Rage-Bait Twist: Friendly-looking cyan "SHRINK ↓" above CRACKED_FLOOR -> "SIKE!! MEGA!!"
-      { id: 'sr-b1-sike', col: 8, topRow: 1, bottomRow: 4, mode: 'lying_shrink' },
-      // Beat 2: SHRINK ↓ (exactTarget: 'tiny') at col 15
-      { id: 'sr-b2-tiny', col: 15, topRow: 1, bottomRow: 6, mode: 'shrink', exactTarget: 'tiny' },
-    ],
-    crackedFloors: [
-      { col: 7, row: 7 },
-      { col: 8, row: 7 },
-      { col: 9, row: 7 },
-    ],
-    windFans: [
-      // Wall-mounted pulsing fan at (26,4) blowing sweeping wind swirls across rows 4-6 toward cols 16-17 spikes!
-      {
-        id: 'wf-b2',
-        col: 26,
-        row: 4,
-        dir: -1,
-        rangeCols: 10,
-        heightRows: 3,
-        strengthPx: 440,
-        pulseOnTicks: 90,
-        pulseOffTicks: 105,
-      },
+    jumpBudget: 2,
+    checkpointJumpRefills: { '15,6': 1 },
+    jumpTokens: [
+      // Beat 1: Honest "+1 JUMP" refill hovering above Pit 2 (8-9)
+      { id: 'jt-b1-honest', col: 9, row: 4, amount: 1 },
+      // Beat 2: Rage-Bait Twist! Tempting disguised "+1 JUMP" above Checkpoint island (16,4) -> "TAX AUDIT!! -2" (DEBT!!)
+      { id: 'jt-b2-audit', col: 16, row: 4, amount: 1, isTaxAudit: true, auditPenalty: -2 },
+      // Beat 2: Real honest "+1 JUMP" tucked low at (20,6) on the safe middle island!
+      { id: 'jt-b2-real', col: 20, row: 6, amount: 1 },
     ],
   },
 );

@@ -392,6 +392,30 @@ export class SoundEngine {
     this.playNoise(0.22, 1350, 0.14, 0);
   }
 
+  playJumpEmpty(): void {
+    // Dry hollow empty-click + dull buzzer when out of jumps!
+    this.playTone('square', 170, 120, 0.08, 0.15, 0);
+    this.playTone('sawtooth', 125, 95, 0.11, 0.12, 0.05);
+  }
+
+  playJumpTaxSpent(): void {
+    // Subtle crisp coin-tick on jump spend
+    this.playTone('sine', 740, 520, 0.04, 0.07, 0);
+  }
+
+  playJumpTokenCollect(): void {
+    // Bright arcade coin-chime!
+    this.playTone('triangle', 988, 1318, 0.1, 0.16, 0);
+    this.playTone('sine', 1318, 1760, 0.16, 0.14, 0.06);
+  }
+
+  playTaxAudit(): void {
+    // Record-scratch + evil cash-register cha-ching / alarm!
+    this.playNoise(0.08, 2400, 0.18, 0);
+    this.playTone('square', 880, 440, 0.12, 0.16, 0.04);
+    this.playTone('sawtooth', 260, 96, 0.24, 0.2, 0.1);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

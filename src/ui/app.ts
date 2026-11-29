@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { SIZE_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { JUMP_TAX_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-size') {
+      if (urlLevelId.toLowerCase() === 'showcase-jumptax') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseSize();
+        this.playShowcaseJumpTax();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 28x9 Giant/Tiny Ray + Wind Fan + Cracked Floor showcase stage */
-  playShowcaseSize(): void {
-    this.startPlayRoom(SIZE_SHOWCASE_ROOM, true);
+  /** Playtest the 27x9 Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT) showcase stage */
+  playShowcaseJumpTax(): void {
+    this.startPlayRoom(JUMP_TAX_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5715,6 +5715,30 @@ export class RiggedApp {
         case 'cracked_floor_break':
           soundEngine.playCrackedFloorBreak();
           bridge.haptic('heavy');
+          break;
+        case 'jump_empty':
+          soundEngine.playJumpEmpty();
+          bridge.haptic('light');
+          break;
+        case 'jump_tax_spent':
+          soundEngine.playJumpTaxSpent();
+          break;
+        case 'jump_token_collect':
+          soundEngine.playJumpTokenCollect();
+          bridge.haptic('light');
+          break;
+        case 'jump_tax_audit':
+          soundEngine.playTaxAudit();
+          bridge.haptic('heavy');
+          this.hitStopCountdown = Math.max(this.hitStopCountdown, 2);
+          break;
+        case 'jump_tax_toll':
+          soundEngine.playJumpEmpty();
+          bridge.haptic('medium');
+          break;
+        case 'door_in_debt':
+          soundEngine.playDoorTooBig();
+          bridge.haptic('medium');
           break;
       }
     }

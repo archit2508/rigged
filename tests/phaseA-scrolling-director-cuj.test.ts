@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, SIZE_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, JUMP_TAX_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -1156,7 +1156,39 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     );
   });
 
-  it('Giant/Tiny Ray (SIZE_RAY) + Wind Fan + Cracked Floor handles SIKE!! MEGA!!, TOO BIG!! door rejection, wind gusts, and full 28x9 Showcase clear', () => {
+  it('Giant/Tiny Ray (SIZE_RAY) + Wind Fan + Cracked Floor handles SIKE!! MEGA!!, TOO BIG!! door rejection, wind gusts, and full 28x9 clear', () => {
+    const SIZE_SHOWCASE_ROOM: RoomData = {
+      id: 'test-size-inline',
+      name: 'SIZE TEST',
+      cols: 28,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '############################',
+        '#..................####....#',
+        '#..................####....#',
+        '#..................####....#',
+        '#..................####....#',
+        '#..........##......####....#',
+        '#S...........C...........E.#',
+        '################..##########',
+        '#######^^^######^^##########',
+      ]),
+      sizeRays: [
+        { id: 'sr-b1-grow', col: 4, topRow: 1, bottomRow: 6, mode: 'grow' },
+        { id: 'sr-b1-real', col: 6, topRow: 1, bottomRow: 4, mode: 'shrink', exactTarget: 'normal' },
+        { id: 'sr-b1-sike', col: 8, topRow: 1, bottomRow: 4, mode: 'lying_shrink' },
+        { id: 'sr-b2-tiny', col: 15, topRow: 1, bottomRow: 6, mode: 'shrink', exactTarget: 'tiny' },
+      ],
+      crackedFloors: [
+        { col: 7, row: 7 },
+        { col: 8, row: 7 },
+        { col: 9, row: 7 },
+      ],
+      windFans: [
+        { id: 'wf-b2', col: 26, row: 4, dir: -1, rangeCols: 10, heightRows: 3, strengthPx: 440, pulseOnTicks: 90, pulseOffTicks: 105 },
+      ],
+    };
+
     // 1. Beat 1: Unavoidable GROW ↑ at col 4 -> jumping into tempting Lying Shrink at col 8 triggers SIKE!! MEGA!! + shatters CRACKED_FLOOR!
     const simSike = new Simulation(SIZE_SHOWCASE_ROOM);
     let sawGrow = false;
@@ -1279,4 +1311,94 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
       `Active Wind Fan must blow tiny hero backward (startX=${startX.toFixed(1)}, now=${simWind.player.x.toFixed(1)})`,
     );
   });
+
+  it('Jump Tax (jumpBudget + JUMP_TOKEN + TAX_AUDIT + TOLL_GATE) gates empty jumps with shrug, enforces debt exit check, and clears 27x9 Showcase', () => {
+    // 1. Empty-jump shrug at 0 jumps (refuses to jump, triggers jump_empty & jumpShrugTicks > 0)
+    const simShrug = new Simulation(JUMP_TAX_SHOWCASE_ROOM);
+    assert.equal(simShrug.player.jumpsRemaining, 2, 'Room must start with jumpBudget = 2');
+    let spent = 0;
+    let sawEmpty = false;
+    let sawShrug = false;
+    // Spend both jumps standing still, then press jump a 3rd time at 0 -> shrug!
+    for (let t = 0; t < 120; t++) {
+      const press = t === 2 || t === 48 || t === 96;
+      for (const ev of simShrug.step(press ? INPUT_JUMP : 0)) {
+        if (ev.type === 'jump_tax_spent') spent++;
+        if (ev.type === 'jump_empty') sawEmpty = true;
+      }
+      if (simShrug.player.jumpShrugTicks > 0) sawShrug = true;
+    }
+    assert.equal(spent, 2, 'Must spend exactly 2 jumps');
+    assert.equal(simShrug.player.jumpsRemaining, 0);
+    assert.ok(sawEmpty, 'Pressing jump at 0 jumps must emit jump_empty without jumping');
+    assert.ok(sawShrug, 'Empty jump attempt must activate shrug pose');
+
+    // 2. Beat 2 TAX AUDIT!! -2 mimic coin puts player into DEBT (jumpsRemaining < 0) & Exit rejects with door_in_debt!
+    const debtRoom: RoomData = {
+      id: 'test-debt-door',
+      name: 'Debt Door Test',
+      cols: 14,
+      rows: 9,
+      jumpBudget: 1,
+      tiles: parseAsciiRoom([
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S.........E.#',
+        '##############',
+        '##############',
+      ]),
+      jumpTokens: [{ id: 'audit1', col: 5, row: 6, amount: 1, isTaxAudit: true, auditPenalty: -2 }],
+    };
+    const simDebt = new Simulation(debtRoom);
+    let sawAudit = false;
+    let sawDoorInDebt = false;
+    for (let t = 0; t < 140 && simDebt.status === 'playing'; t++) {
+      for (const ev of simDebt.step(INPUT_RIGHT)) {
+        if (ev.type === 'jump_tax_audit') sawAudit = true;
+        if (ev.type === 'door_in_debt') sawDoorInDebt = true;
+      }
+    }
+    assert.ok(sawAudit, 'Touching Tax Audit mimic must emit jump_tax_audit');
+    assert.equal(simDebt.player.jumpsRemaining, -1, '1 + (-2) must leave hero at -1 (DEBT!!)');
+    assert.ok(sawDoorInDebt, 'Exit Door must reject hero while in jump debt with door_in_debt');
+    assert.equal(simDebt.status, 'playing', 'Hero in debt must NOT win');
+
+    // 3. Full 60Hz deterministic clear of 27x9 JUMP_TAX_SHOWCASE_ROOM:
+    //    Beat 1: walk off raised ledge (Gap 1 for 0 jumps!) -> jump Pit 2 -> jump Pit 3 -> Checkpoint (15,6) refills to 1
+    //    Beat 2: short-hop Pit 4 UNDER the (19,4) Tax Audit mimic -> grab honest +1 at (20,6) -> jump Pit 5 -> Exit (25,6)!
+    const simWin = new Simulation(JUMP_TAX_SHOWCASE_ROOM);
+    let reachedCp = false;
+    let sawAuditWin = false;
+    for (let t = 0; t < 360 && simWin.status === 'playing'; t++) {
+      const px = simWin.player.x / TILE_SIZE;
+      let mask = INPUT_RIGHT;
+      // Beat 1: walk straight off Gap 1 (0 jumps!), jump Pit 2 (7.5..9.8), jump Pit 3 (11.5..13.8)
+      if ((px >= 7.5 && px <= 9.6) || (px >= 11.5 && px <= 13.6)) {
+        mask |= INPUT_JUMP;
+      }
+        // Beat 2: ignore the tempting (16,4) Tax Audit mimic, jump Pit 4 (17.5..19.5) cleanly onto (20,6) honest +1!
+        if (px >= 17.5 && px <= 19.5) {
+          mask |= INPUT_JUMP;
+        }
+        // Jump Pit 5 (21.5..23.6) with the honest +1 coin collected at (20,6)
+        if (px >= 21.5 && px <= 23.6) {
+          mask |= INPUT_JUMP;
+        }
+        for (const ev of simWin.step(mask)) {
+          if (ev.type === 'checkpoint') reachedCp = true;
+          if (ev.type === 'jump_tax_audit') sawAuditWin = true;
+        }
+      }
+      assert.ok(reachedCp, 'Jump Tax showcase clear must reach Checkpoint (15,6)');
+      assert.equal(sawAuditWin, false, 'Clean clear must dodge the (19,4) Tax Audit mimic');
+      assert.equal(
+        simWin.status,
+        'won',
+        `JUMP_TAX_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, jumps=${simWin.player.jumpsRemaining})`,
+      );
+    });
 });

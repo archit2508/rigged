@@ -63,6 +63,12 @@ import {
   type WindFanState,
 } from './traps/sizeRayTrap.ts';
 
+import {
+  createJumpTokenStates,
+  stepJumpTokens,
+  type JumpTokenState,
+} from './traps/jumpTaxTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
@@ -72,6 +78,7 @@ export type {
   SizeRayState,
   WindFanState,
 } from './traps/sizeRayTrap.ts';
+export type { JumpTokenState } from './traps/jumpTaxTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -146,6 +153,9 @@ export interface PlayerState {
   sizeMode: PlayerSizeMode;
   doorRejectCooldown: number;
   sizeAnimScale: number;
+  jumpsRemaining: number | null;
+  jumpShrugTicks: number;
+  jumpShrugCooldown: number;
   alive: boolean;
   won: boolean;
   deathCause?: DeathCause;
@@ -485,6 +495,7 @@ export class Simulation {
   sizeRays: SizeRayState[] = [];
   windFans: WindFanState[] = [];
   crackedFloors: CrackedFloorState[] = [];
+  jumpTokens: JumpTokenState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -552,6 +563,16 @@ export class Simulation {
     const spawnCx = spawn.x + PLAYER_W * 0.5;
     const spawnX = spawnCx - spec.w * 0.5;
     const spawnY = gravityDir === 1 ? spawn.y + PLAYER_H - spec.h : spawn.y;
+    const cpKey = this.initialCheckpointSpawn
+      ? `${this.initialCheckpointSpawn.col},${this.initialCheckpointSpawn.row}`
+      : null;
+    const cpRefill = cpKey ? this.room.checkpointJumpRefills?.[cpKey] : undefined;
+    const jumpsRemaining: number | null =
+      snap?.jumpsRemaining !== undefined
+        ? snap.jumpsRemaining
+        : cpRefill !== undefined
+          ? cpRefill
+          : (this.room.jumpBudget ?? null);
     return {
       x: spawnX,
       y: spawnY,
@@ -588,6 +609,9 @@ export class Simulation {
       sizeMode,
       doorRejectCooldown: 0,
       sizeAnimScale: spec.visualScale,
+      jumpsRemaining,
+      jumpShrugTicks: 0,
+      jumpShrugCooldown: 0,
       alive: true,
       won: false,
     };
@@ -615,6 +639,7 @@ export class Simulation {
     this.sizeRays = createSizeRayStates(this.room.sizeRays);
     this.windFans = createWindFanStates(this.room.windFans);
     this.crackedFloors = createCrackedFloorStates(this.room.crackedFloors);
+    this.jumpTokens = createJumpTokenStates(this.room.jumpTokens);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -828,6 +853,8 @@ export class Simulation {
     }
 
     if (p.doorRejectCooldown > 0) p.doorRejectCooldown--;
+    if (p.jumpShrugTicks > 0) p.jumpShrugTicks--;
+    if (p.jumpShrugCooldown > 0) p.jumpShrugCooldown--;
     const sizeSpec = PLAYER_SIZE_TABLE[p.sizeMode];
     p.sizeAnimScale += (sizeSpec.visualScale - p.sizeAnimScale) * 0.25;
 
@@ -871,9 +898,34 @@ export class Simulation {
       events,
     });
 
-    // 4. Execute buffered jump if grounded or within coyote window
+    // 4. Execute buffered jump (or trigger comedic Empty-Jump Shrug at <= 0 jumps!)
+    const justPressedJump = jumpHeld && !p.prevJumpHeld;
     let jumpedThisTick = false;
-    if (p.jumpBufferTimer > 0 && p.coyoteTimer > 0 && p.controlLockTicks === 0) {
+    if (
+      p.jumpsRemaining !== null &&
+      p.jumpsRemaining <= 0 &&
+      p.controlLockTicks === 0 &&
+      (justPressedJump || p.jumpBufferTimer > 0)
+    ) {
+      p.jumpBufferTimer = 0;
+      if (p.jumpShrugCooldown === 0) {
+        p.jumpShrugTicks = 28;
+        p.jumpShrugCooldown = 20;
+        p.scaleX = 1.2;
+        p.scaleY = 0.84;
+        events.push({
+          type: 'jump_empty',
+          x: p.x + p.w * 0.5,
+          y: p.y,
+          inDebt: p.jumpsRemaining < 0,
+        });
+      }
+    } else if (
+      p.jumpBufferTimer > 0 &&
+      p.coyoteTimer > 0 &&
+      p.controlLockTicks === 0 &&
+      (p.jumpsRemaining === null || p.jumpsRemaining > 0)
+    ) {
       p.vy = -JUMP_SPEED * p.jumpScale * sizeSpec.jumpMult * p.gravityDir;
       p.onGround = false;
       p.coyoteTimer = 0;
@@ -882,6 +934,15 @@ export class Simulation {
       jumpedThisTick = true;
       p.scaleX = 0.72;
       p.scaleY = 1.34;
+      if (p.jumpsRemaining !== null) {
+        p.jumpsRemaining--;
+        events.push({
+          type: 'jump_tax_spent',
+          x: p.x + p.w * 0.5,
+          y: p.y,
+          remaining: p.jumpsRemaining,
+        });
+      }
       events.push({
         type: 'jump',
         x: p.x + p.w * 0.5,
@@ -962,6 +1023,11 @@ export class Simulation {
       applySize: (target, isSike, rx, ry) => {
         this.applyPlayerSize(target, isSike, rx, ry, events);
       },
+    });
+    stepJumpTokens({
+      tokens: this.jumpTokens,
+      p,
+      events,
     });
     if (!p.alive) return events;
 
@@ -1741,6 +1807,12 @@ export class Simulation {
       if (this.rectsOverlap(p.x, p.y, p.w, p.h, tx, ty, TILE_SIZE - 12, TILE_SIZE - 6)) {
         cp.activated = true;
         cp.pulseTicks = 28;
+        const cpRefill = this.room.checkpointJumpRefills?.[`${cp.col},${cp.row}`];
+        if (cpRefill !== undefined) {
+          // Never take away saved jumps! Guarantee at least cpRefill jumps for the next section.
+          p.jumpsRemaining =
+            p.jumpsRemaining === null ? cpRefill : Math.max(p.jumpsRemaining, cpRefill);
+        }
         const snapshot: CheckpointSnapshot = {
           col: cp.col,
           row: cp.row,
@@ -1750,6 +1822,7 @@ export class Simulation {
           speedScale: p.speedScale,
           physicsModTicks: p.physicsModTicks,
           sizeMode: p.sizeMode,
+          jumpsRemaining: p.jumpsRemaining,
         };
         this.activeCheckpoint = { col: cp.col, row: cp.row };
         this.activeCheckpointSnapshot = snapshot;
@@ -2189,6 +2262,17 @@ export class Simulation {
       });
     } else if (act.type === 'attach_tether') {
       attachTetherById(this.tetherAnchors, act.anchorId, events);
+    } else if (act.type === 'jump_tax_delta') {
+      const p = this.player;
+      p.jumpsRemaining = (p.jumpsRemaining ?? 0) + act.delta;
+      events.push({
+        type: 'jump_tax_toll',
+        x: p.x + p.w * 0.5,
+        y: p.y,
+        delta: act.delta,
+        remaining: p.jumpsRemaining,
+        label: act.label ?? `TOLL PAID! ${act.delta}`,
+      });
     }
   }
 
@@ -2503,9 +2587,29 @@ export class Simulation {
     events: SimEvent[],
   ): boolean {
     const p = this.player;
-    if (p.w < 40 && p.h < 46) return false;
     const doorCenterX = doorX + TILE_SIZE * 0.5;
     const doorCenterY = doorY + TILE_SIZE * 0.5;
+
+    // Debt-Collector Exit Check: cannot win while in Jump Debt!
+    if (p.jumpsRemaining !== null && p.jumpsRemaining < 0) {
+      if (p.doorRejectCooldown === 0) {
+        p.vx = -p.facing * 180;
+        p.vy = -120 * p.gravityDir;
+        p.onGround = false;
+        p.doorRejectCooldown = 26;
+        p.panic = true;
+        p.panicTicks = Math.max(p.panicTicks, 24);
+        events.push({
+          type: 'door_in_debt',
+          x: doorCenterX,
+          y: doorCenterY,
+          remaining: p.jumpsRemaining,
+        });
+      }
+      return true;
+    }
+
+    if (p.w < 40 && p.h < 46) return false;
     if (p.doorRejectCooldown === 0) {
       const pushDir = p.x + p.w * 0.5 < doorCenterX ? -1 : 1;
       p.vx = pushDir * 190;
