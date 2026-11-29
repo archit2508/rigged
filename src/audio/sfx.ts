@@ -488,6 +488,17 @@ export class SoundEngine {
     this.playTone('triangle', 1568, 2093, 0.14, 0.14, 0.08);
   }
 
+  playDecoySqueak(): void {
+    // Adorable rubber-ducky toy squeak (580Hz -> 1120Hz -> 740Hz, 0.09s)
+    this.playTone('sine', 580, 1120, 0.045, 0.11, 0);
+    this.playTone('sine', 1120, 740, 0.045, 0.09, 0.045);
+  }
+
+  playDecoyRearm(): void {
+    // Sharp metallic snap-pop when a Devil-Pack decoy spike rearms!
+    this.playTone('sawtooth', 420, 980, 0.08, 0.14, 0);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

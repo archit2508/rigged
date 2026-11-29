@@ -23,6 +23,7 @@ import {
   type CrackedFloorState,
   type CurlingBlockState,
   type DartProjectile,
+  type DecoySpikeState,
   type DelayedSpikeState,
   type FakeExitState,
   type GhostFloorState,
@@ -416,6 +417,7 @@ export class GameRenderer {
     silentPops = false,
     deferDeathBurst = false,
   ): void {
+    const hasSmugRealSpike = events.some((e) => e.type === 'real_spike_smug');
     for (const ev of events) {
       switch (ev.type) {
         case 'jump':
@@ -428,7 +430,7 @@ export class GameRenderer {
           if (!deferDeathBurst) {
             this.spawnDeathGibs(ev.x, ev.y, burstColor, ev.cause);
           }
-          if (!silentPops) {
+          if (!silentPops && !(ev.cause === 'spike' && hasSmugRealSpike)) {
             const label =
               ev.cause === 'anvil'
                 ? 'BONK!'
@@ -768,6 +770,24 @@ export class GameRenderer {
           this.spawnBurst(ev.toX, ev.toY, 14, '#f472b6', 200, 24, 120);
           if (!silentPops) {
             this.addPop(ev.toX, ev.toY - 34, 'PEEK-A-BOO!!', '#db2777');
+          }
+          break;
+        case 'decoy_squish':
+          this.spawnBurst(ev.x, ev.y, 8, '#34d399', 110, 18, 80);
+          if (!silentPops && ev.isFirstInRoom) {
+            this.addPop(ev.x, ev.y - 28, 'JUST KIDDING!! SAFE ✓', '#059669');
+          }
+          break;
+        case 'decoy_rearm':
+          this.addShake(0.32);
+          this.spawnBurst(ev.x, ev.y, 10, '#ef4444', 150, 18, 220);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 24, 'TOO SLOW!', '#dc2626');
+          }
+          break;
+        case 'real_spike_smug':
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 28, "I'M REAL!!", '#dc2626');
           }
           break;
       }
@@ -1259,6 +1279,14 @@ export class GameRenderer {
     }
     for (const cb of activeSim.curlingBlocks) {
       this.drawCurlingBlock(ctx, cb, opts.frameTime, renderAlpha);
+    }
+    for (const ds of activeSim.decoySpikes) {
+      if (ds.col < minVisCol || ds.col > maxVisCol) continue;
+      this.drawDecoySpike(ctx, ds, opts.frameTime);
+    }
+    for (const sr of activeSim.smugRealSpikes) {
+      if (sr.col < minVisCol || sr.col > maxVisCol) continue;
+      this.drawSmugRealSpike(ctx, sr.col, sr.row, activeSim.tiles, cols, rows);
     }
     if (activeSim.watcherDoll && activeSim.watcherDoll.active) {
       this.drawWatcherDoll(
@@ -3494,6 +3522,173 @@ export class GameRenderer {
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  private drawDecoySpike(
+    ctx: CanvasRenderingContext2D,
+    ds: DecoySpikeState,
+    time: number,
+  ): void {
+    const x = ds.col * TILE_SIZE;
+    const y = ds.row * TILE_SIZE;
+
+    // 100% pixel-for-pixel identical to static SPIKE while disguised!
+    if (ds.phase === 'disguised') {
+      this.drawStaticSpikes(ctx, x, y, ds.dir);
+      return;
+    }
+
+    // Rearmed Devil-Pack spike: pops back tall with gleaming red tip!
+    if (ds.phase === 'rearmed') {
+      this.drawStaticSpikes(ctx, x, y, ds.dir);
+      ctx.save();
+      const cx = x + TILE_SIZE * 0.5;
+      const cy = y + TILE_SIZE * 0.5;
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      if (ds.dir === 'up') ctx.arc(cx, y + TILE_SIZE - 20, 3.2, 0, Math.PI * 2);
+      else if (ds.dir === 'down') ctx.arc(cx, y + 20, 3.2, 0, Math.PI * 2);
+      else if (ds.dir === 'left') ctx.arc(x + TILE_SIZE - 20, cy, 3.2, 0, Math.PI * 2);
+      else ctx.arc(x + 20, cy, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    // Squishing / Flat rubbery silver stubs with mint-green shimmer!
+    const t = ds.phase === 'flat' ? 1 : ds.squishProgress;
+    // Slight elastic rubber squash-bounce as it flattens from 100% -> 16%
+    const bounce = t < 1 ? Math.sin(t * Math.PI) * 0.1 : 0;
+    const heightScale = Math.max(0.16, 1 - t * 0.84 + bounce);
+    const widthStretch = 1 + (1 - heightScale) * 0.18;
+
+    ctx.save();
+    const cx = x + TILE_SIZE * 0.5;
+    const cy = y + TILE_SIZE * 0.5;
+
+    // Rotate into canonical 'up' frame (base along y + TILE_SIZE)
+    if (ds.dir === 'down') {
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.PI);
+      ctx.translate(-cx, -cy);
+    } else if (ds.dir === 'right') {
+      ctx.translate(cx, cy);
+      ctx.rotate(Math.PI * 0.5);
+      ctx.translate(-cx, -cy);
+    } else if (ds.dir === 'left') {
+      ctx.translate(cx, cy);
+      ctx.rotate(-Math.PI * 0.5);
+      ctx.translate(-cx, -cy);
+    }
+
+    const count = 3;
+    const w = TILE_SIZE / count;
+    const baseY = y + TILE_SIZE;
+    const stubH = 21 * heightScale;
+
+    for (let i = 0; i < count; i++) {
+      const midX = x + (i + 0.5) * w;
+      const halfW = (w * 0.46) * widthStretch;
+
+      ctx.fillStyle = ds.rearmGlintTicks > 0 && ds.rearmGlintTicks % 2 === 0 ? '#fca5a5' : '#cbd5e1';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(midX - halfW, baseY);
+      ctx.quadraticCurveTo(midX, baseY - stubH * 1.45, midX + halfW, baseY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Soft mint-green safe shimmer along the squished silver stub
+      if (ds.rearmGlintTicks === 0) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.52)';
+        ctx.beginPath();
+        ctx.ellipse(midX, baseY - stubH * 0.55, halfW * 0.52, Math.max(1.2, stubH * 0.28), 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Little cartoon "squeak!" wiggle arcs while actively squishing
+    if (ds.phase === 'squishing') {
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(cx - 16, baseY - 12, 5, Math.PI * 0.9, Math.PI * 1.45);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(cx + 16, baseY - 12, 5, Math.PI * 1.55, Math.PI * 2.1);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+
+    // Subtle "SAFE ✓" micro-pill on the first flattened decoy in the room
+    if (ds.showSafePill && ds.phase === 'flat' && ds.rearmGlintTicks === 0) {
+      const bob = Math.sin(time * 0.008) * 1.5;
+      const pillY = ds.dir === 'up' ? y + 10 + bob : y + TILE_SIZE * 0.5 + bob;
+      ctx.save();
+      ctx.fillStyle = '#10b981';
+      ctx.strokeStyle = '#1e1916';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(cx - 21, pillY - 8, 42, 16, 8);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 8px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText('SAFE ✓', cx, pillY + 0.5);
+      ctx.restore();
+    }
+  }
+
+  private drawSmugRealSpike(
+    ctx: CanvasRenderingContext2D,
+    col: number,
+    row: number,
+    tiles: readonly TileType[],
+    cols: number,
+    rows: number,
+  ): void {
+    const dir = getSpikeDir4(tiles, col, row, cols, rows);
+    const x = col * TILE_SIZE;
+    const y = row * TILE_SIZE;
+    const cx = x + TILE_SIZE * 0.5;
+    const cy = dir === 'up' ? y + TILE_SIZE - 10 : dir === 'down' ? y + 10 : y + TILE_SIZE * 0.5;
+
+    ctx.save();
+    // Cheeky smug cartoon eyes + grin on the REAL spike that caught the player!
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(cx - 5, cy - 2, 3.2, 0, Math.PI * 2);
+    ctx.arc(cx + 5, cy - 2, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#1e1916';
+    ctx.beginPath();
+    ctx.arc(cx - 5, cy - 2, 1.4, 0, Math.PI * 2);
+    ctx.arc(cx + 5, cy - 2, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Smug tilted eyebrows + cheeky grin
+    ctx.strokeStyle = '#1e1916';
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 8, cy - 6);
+    ctx.lineTo(cx - 2, cy - 4.5);
+    ctx.moveTo(cx + 8, cy - 6);
+    ctx.lineTo(cx + 2, cy - 4.5);
+    ctx.moveTo(cx - 4.5, cy + 3.5);
+    ctx.quadraticCurveTo(cx, cy + 7.5, cx + 4.5, cy + 3.5);
+    ctx.stroke();
+    ctx.restore();
   }
 
   private drawWatcherDoll(

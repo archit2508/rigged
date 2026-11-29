@@ -4,6 +4,7 @@ import {
   type CloakTileDef,
   type CrackedFloorDef,
   type CurlingBlockDef,
+  type DecoySpikeDef,
   type HyperBumperDef,
   type IceTileDef,
   type JumpTokenDef,
@@ -40,6 +41,7 @@ function makeLevel(
     iceTiles?: readonly IceTileDef[];
     curlingBlocks?: readonly CurlingBlockDef[];
     watcherDoll?: WatcherDollConfig;
+    decoySpikes?: readonly DecoySpikeDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -66,51 +68,56 @@ function makeLevel(
     iceTiles: extra?.iceTiles,
     curlingBlocks: extra?.curlingBlocks,
     watcherDoll: extra?.watcherDoll,
+    decoySpikes: extra?.decoySpikes,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
 /**
- * Dedicated 28x9 playtest showcase stage for The Peek-a-Boo Doll — "Red Light, Green Light" (WATCHER_DOLL).
- * Beat 1: Start (1,6) -> pace sprints across spike pits (5-6) and (10-11) during Green Light to reach Checkpoint C (14,6).
- * Beat 2: Cross Ghost Floor bridge (17-18) and Delayed Spike (21) while dodging Cycle #2's "SIKE!! PEEKING!!" one-eye wink,
- *         plus a surprise `force_doll_open` freeze on col 24 right before GOAL (26,6)!
- * Accessible via `?level=showcase-doll` or `window.__RIGGED_APP__.playShowcaseDoll()`.
+ * Dedicated 28x9 playtest showcase stage for Liar Spikes (DECOY_SPIKE).
+ * Beat 1: Start (1,6) -> wall-to-wall DECOY_SPIKEs across cols 4-11 ("JUST KIDDING!! SAFE ✓")
+ *         with a tempting GHOST_FLOOR + DELAYED_SPIKE island above at (7-8, 4) -> Checkpoint C (13,6).
+ * Beat 2: 6-tile spike bed across cols 16-21 where cols 16,17,18,20,21 are DECOY_SPIKEs and col 19 is a REAL SPIKE
+ *         (yells "I'M REAL!!" with smug eyes if you sprint blindly!), followed by a 2-tile vertical curtain of
+ *         wall-mounted DECOY_SPIKEs at (24,5-6) right before GOAL (26,6)!
+ * Accessible via `?level=showcase-decoy` or `window.__RIGGED_APP__.playShowcaseDecoy()`.
  */
-export const DOLL_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-doll',
-  'PEEK-A-BOO DOLL SHOWCASE',
-  'Red Light. Green Light.',
+export const DECOY_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-decoy',
+  'LIAR SPIKES SHOWCASE',
+  'Not what it seems.',
   [
     '############################',
     '#..........................#',
     '#..........................#',
     '#..........................#',
+    '#......GD..................#',
     '#..........................#',
-    '#..........................#',
-    '#S............C...........E#',
-    '#####..###..#####GG##D######',
-    '#####^^###^^#####^^#########',
+    '#S...........C.....^......E#',
+    '############################',
+    '############################',
   ],
   {
-    watcherDoll: {
-      closedTicks: 105,
-      warningTicks: 30,
-      openTicks: 80,
-      fakeBlinkOnCycles: [2, 4],
-    },
-    events: [
-      {
-        id: 'doll-doorstep-freeze',
-        trigger: { type: 'enter_zone', minCol: 24, maxCol: 25 },
-        action: {
-          type: 'force_doll_open',
-          warningTicks: 22,
-          openTicks: 70,
-          label: 'FREEZE!!',
-        },
-      },
+    decoySpikes: [
+      // Beat 1: Wall-to-wall floor decoy spikes across cols 4-11
+      { col: 4, row: 6, dir: 'up' },
+      { col: 5, row: 6, dir: 'up' },
+      { col: 6, row: 6, dir: 'up' },
+      { col: 7, row: 6, dir: 'up' },
+      { col: 8, row: 6, dir: 'up' },
+      { col: 9, row: 6, dir: 'up' },
+      { col: 10, row: 6, dir: 'up' },
+      { col: 11, row: 6, dir: 'up' },
+      // Beat 2: Decoy spikes surrounding ONE real static spike at col 19!
+      { col: 16, row: 6, dir: 'up' },
+      { col: 17, row: 6, dir: 'up' },
+      { col: 18, row: 6, dir: 'up' },
+      { col: 20, row: 6, dir: 'up' },
+      { col: 21, row: 6, dir: 'up' },
+      // Parting 2-tile vertical curtain of wall-mounted decoy spikes right before GOAL!
+      { col: 24, row: 5, dir: 'left' },
+      { col: 24, row: 6, dir: 'left' },
     ],
   },
 );

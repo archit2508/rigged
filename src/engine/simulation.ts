@@ -102,6 +102,13 @@ import {
   type WatcherDollState,
 } from './traps/watcherDollTrap.ts';
 
+import {
+  createDecoySpikeStates,
+  hasSquishedDecoySpike,
+  stepDecoySpikes,
+  type DecoySpikeState,
+} from './traps/decoySpikeTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
@@ -115,6 +122,7 @@ export type { JumpTokenState } from './traps/jumpTaxTrap.ts';
 export type { PlayerPoseSnapshot, ShadowCloneState } from './traps/shadowCloneTrap.ts';
 export type { CurlingBlockState, IceTileState } from './traps/iceSlideTrap.ts';
 export type { WatcherDollState } from './traps/watcherDollTrap.ts';
+export type { DecoySpikeState } from './traps/decoySpikeTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -551,6 +559,8 @@ export class Simulation {
   iceTiles: IceTileState[] = [];
   curlingBlocks: CurlingBlockState[] = [];
   watcherDoll: WatcherDollState | null = null;
+  decoySpikes: DecoySpikeState[] = [];
+  smugRealSpikes: Array<{ col: number; row: number }> = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -706,6 +716,10 @@ export class Simulation {
     this.iceTiles = createIceTileStates(this.room.iceTiles);
     this.curlingBlocks = createCurlingBlockStates(this.room.curlingBlocks);
     this.watcherDoll = createWatcherDollState(this.room.watcherDoll);
+    this.decoySpikes = createDecoySpikeStates(this.room.decoySpikes, (c, r) =>
+      getSpikeDir4(this.tiles, c, r, this.cols, this.rows),
+    );
+    this.smugRealSpikes = [];
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -1184,6 +1198,15 @@ export class Simulation {
       cols: this.cols,
       rows: this.rows,
       worldWidth: this.worldWidth,
+      events,
+    });
+    stepDecoySpikes({
+      decoys: this.decoySpikes,
+      hasMoved: this.hasMoved,
+      px: p.x,
+      py: p.y,
+      pw: p.w,
+      ph: p.h,
       events,
     });
     const dollZapped = stepWatcherDoll({
@@ -2623,6 +2646,40 @@ export class Simulation {
       }
     }
 
+    // Rearmed Devil-Pack Decoy Spikes become lethal like real spikes!
+    for (const ds of this.decoySpikes) {
+      if (ds.phase !== 'rearmed') continue;
+      let sx: number;
+      let sy: number;
+      let sw: number;
+      let sh: number;
+      if (ds.dir === 'up') {
+        sx = ds.col * TILE_SIZE + 8;
+        sy = (ds.row + 1) * TILE_SIZE - 20;
+        sw = TILE_SIZE - 16;
+        sh = 20;
+      } else if (ds.dir === 'down') {
+        sx = ds.col * TILE_SIZE + 8;
+        sy = ds.row * TILE_SIZE;
+        sw = TILE_SIZE - 16;
+        sh = 20;
+      } else if (ds.dir === 'left') {
+        sx = (ds.col + 1) * TILE_SIZE - 20;
+        sy = ds.row * TILE_SIZE + 8;
+        sw = 20;
+        sh = TILE_SIZE - 16;
+      } else {
+        sx = ds.col * TILE_SIZE;
+        sy = ds.row * TILE_SIZE + 8;
+        sw = 20;
+        sh = TILE_SIZE - 16;
+      }
+      if (this.rectsOverlap(p.x + 2, p.y + 2, p.w - 4, p.h - 4, sx, sy, sw, sh)) {
+        this.killPlayer('spike', events, ds.col, ds.row);
+        return true;
+      }
+    }
+
     for (const ds of this.delayedSpikes) {
       if (ds.phase !== 'extended') continue;
       const sx = ds.col * TILE_SIZE + 7;
@@ -3010,6 +3067,21 @@ export class Simulation {
     p.alive = false;
     p.deathCause = cause;
     this.status = 'dead';
+    if (
+      cause === 'spike' &&
+      killerCol !== undefined &&
+      killerRow !== undefined &&
+      hasSquishedDecoySpike(this.decoySpikes)
+    ) {
+      this.smugRealSpikes.push({ col: killerCol, row: killerRow });
+      events.push({
+        type: 'real_spike_smug',
+        col: killerCol,
+        row: killerRow,
+        x: killerCol * TILE_SIZE + TILE_SIZE * 0.5,
+        y: killerRow * TILE_SIZE + TILE_SIZE * 0.5,
+      });
+    }
     events.push({
       type: 'death',
       x: Math.max(12, Math.min(this.worldWidth - 12, p.x + p.w * 0.5)),

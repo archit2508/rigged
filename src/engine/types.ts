@@ -481,6 +481,14 @@ export interface WatcherDollConfig {
   fakeBlinkReopenTicks?: number; // Default 48
 }
 
+export interface DecoySpikeDef {
+  id?: string;
+  col: number;
+  row: number;
+  dir?: SpikeDir; // Optional explicit override; otherwise auto-detected via getSpikeDir4
+  rearmTicks?: number; // Default 0 (stays flat & safe forever); > 0 pops back lethal ("TOO SLOW!")
+}
+
 export interface RoomData {
   id: string;
   name: string;
@@ -504,6 +512,7 @@ export interface RoomData {
   iceTiles?: readonly IceTileDef[]; // Optional Frictionless Ice / Disguised Black Ice tiles
   curlingBlocks?: readonly CurlingBlockDef[]; // Optional sliding Curling Ice Blocks
   watcherDoll?: WatcherDollConfig; // Optional Peek-a-Boo Doll ("Red Light, Green Light")
+  decoySpikes?: readonly DecoySpikeDef[]; // Optional Liar Spikes (DECOY_SPIKE)
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -635,4 +644,7 @@ export type SimEvent =
   | { type: 'doll_close' }
   | { type: 'doll_fake_blink' }
   | { type: 'doll_reopen' }
-  | { type: 'doll_zap'; toX: number; toY: number; oneEye: boolean };
+  | { type: 'doll_zap'; toX: number; toY: number; oneEye: boolean }
+  | { type: 'decoy_squish'; col: number; row: number; x: number; y: number; isFirstInRoom: boolean }
+  | { type: 'decoy_rearm'; col: number; row: number; x: number; y: number }
+  | { type: 'real_spike_smug'; col: number; row: number; x: number; y: number };

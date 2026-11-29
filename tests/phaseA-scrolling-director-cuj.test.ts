@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, DOLL_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, DECOY_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -1715,6 +1715,43 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
   });
 
   it('Peek-a-Boo Doll (WATCHER_DOLL) waits for first move, zaps movement on Red Light, fires Cycle #2 One-Eye Fake Blink, triggers force_doll_open, and clears 28x9 Showcase', () => {
+    const DOLL_SHOWCASE_ROOM: RoomData = {
+      id: 'test-doll-showcase',
+      name: 'PEEK-A-BOO DOLL TEST',
+      subtitle: 'Test',
+      cols: 28,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '############################',
+        '#..........................#',
+        '#..........................#',
+        '#..........................#',
+        '#..........................#',
+        '#..........................#',
+        '#S............C...........E#',
+        '#####..###..#####GG##D######',
+        '#####^^###^^#####^^#########',
+      ]),
+      watcherDoll: {
+        closedTicks: 105,
+        warningTicks: 30,
+        openTicks: 80,
+        fakeBlinkOnCycles: [2, 4],
+      },
+      events: [
+        {
+          id: 'doll-doorstep-freeze',
+          trigger: { type: 'enter_zone', minCol: 24, maxCol: 25 },
+          action: {
+            type: 'force_doll_open',
+            warningTicks: 22,
+            openTicks: 70,
+            label: 'FREEZE!!',
+          },
+        },
+      ],
+    };
+
     // 1. Never ticks or kills before first movement input
     const simIdle = new Simulation(DOLL_SHOWCASE_ROOM);
     for (let t = 0; t < 180; t++) {
@@ -1805,5 +1842,88 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
       'won',
       `DOLL_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, cause=${simWin.player.deathCause})`,
     );
+  });
+
+  it('Liar Spikes (DECOY_SPIKE) squish flat harmlessly on approach, trigger smug "I\'M REAL!!" on real spikes, support Devil-Pack rearmTicks, and clear 28x9 Showcase', () => {
+    // 1. Walking blindly into Beat 1 squishes all 8 decoys (cols 4-11) harmlessly, reaches Checkpoint C (13,6),
+    //    then sprinting blindly into Beat 2 hits the lone REAL spike at col 19 and emits `real_spike_smug` ("I'M REAL!!")!
+    const simBlind = new Simulation(DECOY_SHOWCASE_ROOM);
+    assert.equal(simBlind.decoySpikes[0].phase, 'disguised');
+    let sawFirstSquish = false;
+    let squishCount = 0;
+    let reachedCp = false;
+    let sawRealSpikeSmug = false;
+    for (let t = 0; t < 260 && simBlind.status === 'playing'; t++) {
+      for (const ev of simBlind.step(INPUT_RIGHT)) {
+        if (ev.type === 'decoy_squish') {
+          squishCount++;
+          if (ev.isFirstInRoom) sawFirstSquish = true;
+        }
+        if (ev.type === 'checkpoint') reachedCp = true;
+        if (ev.type === 'real_spike_smug' && ev.col === 19) sawRealSpikeSmug = true;
+      }
+    }
+    assert.ok(sawFirstSquish, 'First decoy spike approached must emit decoy_squish with isFirstInRoom=true');
+    assert.ok(squishCount >= 10, `Walking across Beat 1 + Beat 2 decoys must squish >= 10 spikes (got ${squishCount})`);
+    assert.ok(reachedCp, 'Walking straight across Beat 1 decoy bed must reach Checkpoint (13,6) unharmed');
+    assert.ok(sawRealSpikeSmug, 'Hitting real spike at col 19 after squishing decoys must emit real_spike_smug ("I\'M REAL!!")');
+    assert.equal(simBlind.status, 'dead');
+    assert.equal(simBlind.player.deathCause, 'spike');
+    assert.equal(simBlind.smugRealSpikes.length, 1);
+
+    // 2. Full 60Hz deterministic clear of 28x9 DECOY_SHOWCASE_ROOM (hop over col 19 real spike, walk straight through (24,5-6) curtain into GOAL!)
+    const simWin = new Simulation(DECOY_SHOWCASE_ROOM);
+    for (let t = 0; t < 300 && simWin.status === 'playing'; t++) {
+      const px = simWin.player.x / TILE_SIZE;
+      // Only jump once — over the lone REAL spike at col 19! Walk boldly through Beat 1 bed & (24,5-6) curtain!
+      const mask = INPUT_RIGHT | (px >= 17.8 && px <= 19.6 ? INPUT_JUMP : 0);
+      simWin.step(mask);
+    }
+    assert.equal(
+      simWin.status,
+      'won',
+      `DECOY_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, cause=${simWin.player.deathCause})`,
+    );
+    const curtainTop = simWin.decoySpikes.find((d) => d.col === 24 && d.row === 5);
+    const curtainBot = simWin.decoySpikes.find((d) => d.col === 24 && d.row === 6);
+    assert.ok(
+      curtainTop && curtainTop.phase !== 'disguised' && curtainBot && curtainBot.phase !== 'disguised',
+      'Wall-mounted curtain decoy spikes at (24,5-6) must squish flat as player runs through to GOAL',
+    );
+
+    // 3. Devil-Pack optional `rearmTicks > 0`: decoy squishes flat, rearms after rearmTicks, and kills if touched again!
+    const rearmRoom: RoomData = {
+      id: 'test-decoy-rearm',
+      name: 'Rearm Test',
+      cols: 14,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '##############',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#............#',
+        '#S..........E#',
+        '##############',
+        '##############',
+      ]),
+      decoySpikes: [{ col: 4, row: 6, dir: 'up', rearmTicks: 24 }],
+    };
+    const simRearm = new Simulation(rearmRoom);
+    let sawRearm = false;
+    for (let t = 0; t < 160 && simRearm.status === 'playing'; t++) {
+      const px = simRearm.player.x / TILE_SIZE;
+      // Walk across col 4 to col 6.5, wait until decoy rearms, then walk back LEFT onto col 4!
+      let mask = 0;
+      if (!sawRearm && px < 6.5) mask = INPUT_RIGHT;
+      else if (sawRearm) mask = INPUT_LEFT;
+      for (const ev of simRearm.step(mask)) {
+        if (ev.type === 'decoy_rearm') sawRearm = true;
+      }
+    }
+    assert.ok(sawRearm, 'Decoy with rearmTicks > 0 must emit decoy_rearm after player leaves');
+    assert.equal(simRearm.status, 'dead', 'Rearmed decoy spike must kill player on contact');
+    assert.equal(simRearm.player.deathCause, 'spike');
   });
 });

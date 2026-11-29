@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { DOLL_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { DECOY_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-doll') {
+      if (urlLevelId.toLowerCase() === 'showcase-decoy') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseDoll();
+        this.playShowcaseDecoy();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 28x9 Peek-a-Boo Doll ("Red Light, Green Light") showcase stage */
-  playShowcaseDoll(): void {
-    this.startPlayRoom(DOLL_SHOWCASE_ROOM, true);
+  /** Playtest the 28x9 Liar Spikes (DECOY_SPIKE) showcase stage */
+  playShowcaseDecoy(): void {
+    this.startPlayRoom(DECOY_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5801,6 +5801,13 @@ export class RiggedApp {
           soundEngine.playDollZap();
           bridge.haptic('heavy');
           this.hitStopCountdown = Math.max(this.hitStopCountdown, 4);
+          break;
+        case 'decoy_squish':
+          soundEngine.playDecoySqueak();
+          break;
+        case 'decoy_rearm':
+          soundEngine.playDecoyRearm();
+          bridge.haptic('light');
           break;
       }
     }
