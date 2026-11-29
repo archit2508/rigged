@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, SHADOW_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, ICE_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -1409,29 +1409,62 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
       if ((px >= 7.5 && px <= 9.6) || (px >= 11.5 && px <= 13.6)) {
         mask |= INPUT_JUMP;
       }
-        // Beat 2: ignore the tempting (16,4) Tax Audit mimic, jump Pit 4 (17.5..19.5) cleanly onto (20,6) honest +1!
-        if (px >= 17.5 && px <= 19.5) {
-          mask |= INPUT_JUMP;
-        }
-        // Jump Pit 5 (21.5..23.6) with the honest +1 coin collected at (20,6)
-        if (px >= 21.5 && px <= 23.6) {
-          mask |= INPUT_JUMP;
-        }
-        for (const ev of simWin.step(mask)) {
-          if (ev.type === 'checkpoint') reachedCp = true;
-          if (ev.type === 'jump_tax_audit') sawAuditWin = true;
-        }
+      // Beat 2: ignore the tempting (16,4) Tax Audit mimic, jump Pit 4 (17.5..19.5) cleanly onto (20,6) honest +1!
+      if (px >= 17.5 && px <= 19.5) {
+        mask |= INPUT_JUMP;
       }
-      assert.ok(reachedCp, 'Jump Tax showcase clear must reach Checkpoint (15,6)');
-      assert.equal(sawAuditWin, false, 'Clean clear must dodge the (19,4) Tax Audit mimic');
-      assert.equal(
-        simWin.status,
-        'won',
-        `JUMP_TAX_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, jumps=${simWin.player.jumpsRemaining})`,
-      );
-    });
+      // Jump Pit 5 (21.5..23.6) with the honest +1 coin collected at (20,6)
+      if (px >= 21.5 && px <= 23.6) {
+        mask |= INPUT_JUMP;
+      }
+      for (const ev of simWin.step(mask)) {
+        if (ev.type === 'checkpoint') reachedCp = true;
+        if (ev.type === 'jump_tax_audit') sawAuditWin = true;
+      }
+    }
+    assert.ok(reachedCp, 'Jump Tax showcase clear must reach Checkpoint (15,6)');
+    assert.equal(sawAuditWin, false, 'Clean clear must dodge the (19,4) Tax Audit mimic');
+    assert.equal(
+      simWin.status,
+      'won',
+      `JUMP_TAX_SHOWCASE_ROOM must be cleanly beatable at 60Hz (got ${simWin.status} at px=${(simWin.player.x / TILE_SIZE).toFixed(1)}, jumps=${simWin.player.jumpsRemaining})`,
+    );
+  });
 
   it('Shadow Clone (Delayed Stalker + Real-Time Mirror Twin) enforces anti-spawn-kill guard, kills on contact, supports Mirror bait, and clears 28x9 Showcase', () => {
+    const shadowBundle = buildShadowCloneVariant('both', {
+      id: 'sc-test',
+      delayTicks: 52,
+      minEscapeDistPx: 72,
+      stalkerLabel: 'DEJA VU!!',
+      mirrorSpawnCol: 25,
+      mirrorSpawnRow: 6,
+      mirrorAxisCol: 22,
+      mirrorTriggerMinCol: 17,
+      mirrorTriggerMaxCol: 19,
+      mirrorLabel: 'MIRROR MATCH!!',
+    });
+    const SHADOW_SHOWCASE_ROOM: RoomData = {
+      id: 'test-shadow-showcase',
+      name: 'SHADOW CLONE TEST',
+      subtitle: 'Test',
+      cols: 28,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '############################',
+        '#..........................#',
+        '#..........................#',
+        '#..........................#',
+        '#..####....................#',
+        '#.......##.................#',
+        '#S.........F..C..........E.#',
+        '#####..##############..#####',
+        '#####^^##############^^#####',
+      ]),
+      shadowClones: shadowBundle.shadowClones,
+      events: shadowBundle.events,
+    };
+
     // 0. All 3 reusable Builder-ready variants ('deja_vu' | 'mirror' | 'both') build cleanly & cycle
     assert.equal(cycleShadowCloneVariant('deja_vu'), 'mirror');
     assert.equal(cycleShadowCloneVariant('mirror'), 'both');
@@ -1495,5 +1528,124 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
       'won',
       `Beat 2 must cleanly clear to Exit (25,6) after baiting Mirror Clone (got ${simBeat2.status} at px=${(simBeat2.player.x / TILE_SIZE).toFixed(1)})`,
     );
+  });
+
+  it('Frictionless Ice Slide + Flash-Freeze Wave + Curling Ice Block + Horizontal Wall Spikes work deterministically at 60Hz and 28x9 Showcase is beatable', () => {
+    // 1. Disguised Black Ice reveals on first contact ("SLIPPERY!!") and causes low-friction skidding
+    const simBlackIce = new Simulation(ICE_SHOWCASE_ROOM);
+    assert.equal(simBlackIce.iceTiles[0].revealed, false, 'Black Ice col 5 must start disguised');
+    let sawIceReveal = false;
+    let sawSkid = false;
+    let sawSkidEvent = false;
+    for (let t = 0; t < 95 && simBlackIce.status === 'playing'; t++) {
+      const px = simBlackIce.player.x / TILE_SIZE;
+      // Run onto disguised Black Ice (cols 5-7), then release right at col 5.6 to test low-friction skid!
+      const mask = px < 5.6 ? INPUT_RIGHT : 0;
+      for (const ev of simBlackIce.step(mask)) {
+        if (ev.type === 'ice_reveal') sawIceReveal = true;
+        if (ev.type === 'ice_skid') sawSkidEvent = true;
+      }
+      if (simBlackIce.player.skidding) sawSkid = true;
+    }
+    assert.ok(sawIceReveal, 'Stepping onto disguised Black Ice must emit ice_reveal ("SLIPPERY!!")');
+    assert.equal(simBlackIce.iceTiles[0].revealed, true, 'Connected Black Ice tiles must reveal together');
+    assert.equal(simBlackIce.iceTiles[2].revealed, true, 'Black Ice col 7 (within 3 tiles) must also reveal');
+    assert.ok(sawSkid, 'Releasing movement on ice must set player.skidding = true');
+    assert.ok(sawSkidEvent, 'Skidding on ice must emit ice_skid frost-shaving events');
+
+    // 2. Horizontal wall spikes on col 16 (rows 5-6) kill a player who skids straight past Checkpoint C!
+    const simWallSpike = new Simulation(ICE_SHOWCASE_ROOM);
+    for (let t = 0; t < 240 && simWallSpike.status === 'playing'; t++) {
+      const px = simWallSpike.player.x / TILE_SIZE;
+      // Jump over pit (8-9), then hold RIGHT straight along icy runway into wall spikes at col 16!
+      const mask = INPUT_RIGHT | (px >= 7.0 && px <= 9.2 ? INPUT_JUMP : 0);
+      simWallSpike.step(mask);
+    }
+    assert.equal(simWallSpike.status, 'dead', 'Skidding past Checkpoint C must hit horizontal wall spikes');
+    assert.equal(simWallSpike.player.deathCause, 'spike');
+    assert.ok(
+      simWallSpike.player.x / TILE_SIZE >= 15.0,
+      `Wall spike kill must happen at col 16 runway end (got px=${(simWallSpike.player.x / TILE_SIZE).toFixed(1)})`,
+    );
+
+    // 3. Beat 2 Flash-Freeze + Curling Ice Block: entering col 19 freezes cols 18-25 & spawns Curling Block ("STRIKE!!")
+    //    Standing still kills hero with cause='curling_block'; jumping over lets it shatter on col 17 wall and clear to Exit (26,5)!
+    const simStrikeKill = new Simulation(ICE_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 13, row: 4 },
+    });
+    let sawFlashFreeze = false;
+    let sawCurlingSpawn = false;
+    for (let t = 0; t < 240 && simStrikeKill.status === 'playing'; t++) {
+      const px = simStrikeKill.player.x / TILE_SIZE;
+      // Hop off Checkpoint C platform (col 14) over the col 16-17 wall spikes onto Beat 2, then wait at col 19.3!
+      let mask = px < 19.3 ? INPUT_RIGHT : 0;
+      if (px >= 13.8 && px <= 16.5) mask |= INPUT_JUMP;
+      for (const ev of simStrikeKill.step(mask)) {
+        if (ev.type === 'flash_freeze') sawFlashFreeze = true;
+        if (ev.type === 'curling_spawn') sawCurlingSpawn = true;
+      }
+    }
+    assert.ok(sawFlashFreeze, 'Entering col 19 must emit flash_freeze');
+    assert.ok(sawCurlingSpawn, 'Entering col 19 must spawn Curling Ice Block ("STRIKE!!")');
+    assert.equal(simStrikeKill.status, 'dead', 'Waiting on frozen floor must be struck by Curling Ice Block');
+    assert.equal(simStrikeKill.player.deathCause, 'curling_block');
+
+    // 4. Full 60Hz deterministic clear of Beat 2 (hop over Curling Block, hop to Exit (26,5)!)
+    //    AND verify Curling Block shatters on col 17 wall when hero jumps in place over it!
+    const simBeat2Win = new Simulation(ICE_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 13, row: 4 },
+    });
+    for (let t = 0; t < 320 && simBeat2Win.status === 'playing'; t++) {
+      const px = simBeat2Win.player.x / TILE_SIZE;
+      const activeBlock = simBeat2Win.curlingBlocks.find((b) => b.active);
+      let mask = INPUT_RIGHT;
+      // Hop off Checkpoint C platform over col 16-17 wall spikes onto Beat 2
+      if (px >= 13.8 && px <= 16.5) {
+        mask |= INPUT_JUMP;
+      }
+      // Hop cleanly over the oncoming Curling Block when it approaches within 2.4 tiles!
+      if (activeBlock && activeBlock.x > simBeat2Win.player.x && activeBlock.x - simBeat2Win.player.x < TILE_SIZE * 2.4) {
+        mask |= INPUT_JUMP;
+      }
+      // Hop onto the 1-tile raised step at col 26 for GOAL!
+      if (px >= 24.4 && px <= 26.2) {
+        mask |= INPUT_JUMP;
+      }
+      simBeat2Win.step(mask);
+    }
+    assert.equal(
+      simBeat2Win.status,
+      'won',
+      `Beat 2 must cleanly clear to Exit (26,5) after hopping over Curling Block (got ${simBeat2Win.status} at px=${(simBeat2Win.player.x / TILE_SIZE).toFixed(1)})`,
+    );
+
+    // 5. Verify Curling Block shatters cleanly on col 17 wall & ice jump-landing preserves realistic forward slide!
+    const simShatter = new Simulation(ICE_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 13, row: 4 },
+    });
+    let sawCurlingShatter = false;
+    let sawIceLandingSlide = false;
+    let wasAirborneOnIce = false;
+    for (let t = 0; t < 260 && simShatter.status === 'playing'; t++) {
+      const px = simShatter.player.x / TILE_SIZE;
+      const activeBlock = simShatter.curlingBlocks.find((b) => b.active);
+      let mask = px < 19.3 ? INPUT_RIGHT : 0;
+      if (px >= 13.8 && px <= 16.5) mask |= INPUT_JUMP;
+      if (activeBlock && activeBlock.x > simShatter.player.x && activeBlock.x - simShatter.player.x < TILE_SIZE * 2.2) {
+        mask |= INPUT_JUMP;
+      }
+      const prevGround = simShatter.player.onGround;
+      for (const ev of simShatter.step(mask)) {
+        if (ev.type === 'curling_shatter') sawCurlingShatter = true;
+      }
+      if (!simShatter.player.onGround && simShatter.player.iceJumpCarry) {
+        wasAirborneOnIce = true;
+      }
+      if (!prevGround && simShatter.player.onGround && simShatter.player.onIce && wasAirborneOnIce && Math.abs(simShatter.player.vx) > 80) {
+        sawIceLandingSlide = true;
+      }
+    }
+    assert.ok(sawCurlingShatter, 'Curling Ice Block must shatter cleanly when hitting col 17 divider wall');
+    assert.ok(sawIceLandingSlide, 'Jumping while sliding on ice must preserve momentum and carry into a landing slide');
   });
 });

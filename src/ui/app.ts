@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { SHADOW_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { ICE_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-shadow') {
+      if (urlLevelId.toLowerCase() === 'showcase-ice') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseShadow();
+        this.playShowcaseIce();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 28x9 Shadow Clone (Delayed Stalker + Mirror Twin) showcase stage */
-  playShowcaseShadow(): void {
-    this.startPlayRoom(SHADOW_SHOWCASE_ROOM, true);
+  /** Playtest the 28x9 Frictionless Ice Slide + Flash-Freeze + Curling Block showcase stage */
+  playShowcaseIce(): void {
+    this.startPlayRoom(ICE_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -5747,6 +5747,21 @@ export class RiggedApp {
         case 'shadow_baited':
           soundEngine.playShadowBaited();
           bridge.haptic('light');
+          break;
+        case 'ice_reveal':
+          soundEngine.playIceReveal();
+          bridge.haptic('light');
+          break;
+        case 'ice_skid':
+          soundEngine.playIceSkid();
+          break;
+        case 'flash_freeze':
+          soundEngine.playFlashFreeze();
+          bridge.haptic('medium');
+          break;
+        case 'curling_shatter':
+          soundEngine.playCurlingShatter();
+          bridge.haptic('medium');
           break;
       }
     }

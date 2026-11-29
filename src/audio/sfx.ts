@@ -428,6 +428,32 @@ export class SoundEngine {
     this.playTone('triangle', 660, 1180, 0.14, 0.15, 0.02);
   }
 
+  playIceReveal(): void {
+    // Crisp crystalline frost chime (1200 -> 1800 -> 2400Hz) + ice crackle!
+    this.playTone('sine', 1200, 1800, 0.09, 0.14, 0);
+    this.playTone('sine', 1800, 2400, 0.12, 0.12, 0.05);
+    this.playNoise(0.08, 3200, 0.1, 0);
+  }
+
+  playIceSkid(): void {
+    // Subtle high-pass skate-scrape on ice
+    this.playNoise(0.06, 2900, 0.06, 0);
+  }
+
+  playFlashFreeze(): void {
+    // Crystalline radial freeze-crack wave!
+    this.playNoise(0.16, 3600, 0.16, 0);
+    this.playTone('triangle', 1560, 620, 0.16, 0.16, 0);
+    this.playTone('sine', 1980, 2640, 0.2, 0.14, 0.05);
+  }
+
+  playCurlingShatter(): void {
+    // Crunchy crystal ice block shatter!
+    this.playNoise(0.18, 2200, 0.2, 0);
+    this.playTone('triangle', 920, 260, 0.14, 0.16, 0);
+    this.playTone('sine', 1480, 880, 0.1, 0.1, 0.04);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

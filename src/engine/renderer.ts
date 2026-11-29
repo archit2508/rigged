@@ -14,19 +14,21 @@ import {
   GHOST_SHAKE_DURATION_TICKS,
   Simulation,
   getDelayedSpikeDir,
-  getStaticSpikeDir,
+  getSpikeDir4,
   isDoorCeilingMounted,
   tileIndex,
   type CeilingSlamState,
   type CheckpointState,
   type CloakTileState,
   type CrackedFloorState,
+  type CurlingBlockState,
   type DartProjectile,
   type DelayedSpikeState,
   type FakeExitState,
   type GhostFloorState,
   type GravityFlipState,
   type HyperBumperState,
+  type IceTileState,
   type JumpTokenState,
   type MovingChunkState,
   type PlayerState,
@@ -63,6 +65,15 @@ interface FloatingPop {
   y: number;
   text: string;
   color: string;
+  life: number;
+  maxLife: number;
+}
+
+interface FrostWave {
+  x: number;
+  y: number;
+  radius: number;
+  maxRadius: number;
   life: number;
   maxLife: number;
 }
@@ -274,6 +285,7 @@ export class GameRenderer {
   private ctx: CanvasRenderingContext2D;
   private particles: Particle[] = [];
   private pops: FloatingPop[] = [];
+  private frostWaves: FrostWave[] = [];
   private shakeTrauma = 0;
   private rngState = 1337;
   private cachedGridKey = '';
@@ -330,6 +342,7 @@ export class GameRenderer {
   clearEffects(): void {
     this.particles = [];
     this.pops = [];
+    this.frostWaves = [];
     this.shakeTrauma = 0;
     this.cachedGridKey = '';
   }
@@ -696,6 +709,58 @@ export class GameRenderer {
             );
           }
           break;
+        case 'ice_reveal':
+          this.spawnBurst(ev.x, ev.y, 14, '#38bdf8', 175, 22, 160);
+          this.spawnBurst(ev.x, ev.y, 8, '#ecfeff', 140, 18, 120);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 26, 'SLIPPERY!!', '#0284c7');
+          }
+          break;
+        case 'ice_skid':
+          for (let i = 0; i < 3; i++) {
+            this.particles.push({
+              x: ev.x + ev.dir * (6 + this.rand() * 4),
+              y: ev.y - 2,
+              prevX: ev.x,
+              prevY: ev.y - 2,
+              vx: ev.dir * (45 + this.rand() * 75),
+              vy: -(40 + this.rand() * 70),
+              size: 2.5 + this.rand() * 2.5,
+              color: i === 0 ? '#ffffff' : '#67e8f9',
+              life: 0,
+              maxLife: 12 + this.rand() * 8,
+              gravity: 320,
+            });
+          }
+          break;
+        case 'flash_freeze':
+          this.addShake(0.48);
+          this.frostWaves.push({
+            x: ev.x,
+            y: ev.y,
+            radius: 16,
+            maxRadius: 420,
+            life: 0,
+            maxLife: 28,
+          });
+          this.spawnBurst(ev.x, ev.y, 20, '#38bdf8', 240, 26, 80);
+          this.spawnBurst(ev.x, ev.y, 12, '#ecfeff', 200, 22, 60);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 34, ev.label, '#0284c7');
+          }
+          break;
+        case 'curling_spawn':
+          this.addShake(0.28);
+          this.spawnBurst(ev.x, ev.y, 10, '#67e8f9', 160, 18, 100);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 30, ev.label, '#0284c7');
+          }
+          break;
+        case 'curling_shatter':
+          this.addShake(0.45);
+          this.spawnBurst(ev.x, ev.y, 20, '#67e8f9', 240, 26, 420);
+          this.spawnBurst(ev.x, ev.y, 10, '#ffffff', 200, 22, 360);
+          break;
       }
     }
   }
@@ -779,6 +844,15 @@ export class GameRenderer {
       pop.y -= 0.85;
       if (pop.life >= pop.maxLife) {
         this.pops.splice(i, 1);
+      }
+    }
+    for (let i = this.frostWaves.length - 1; i >= 0; i--) {
+      const fw = this.frostWaves[i];
+      fw.life++;
+      const t = fw.life / fw.maxLife;
+      fw.radius = 16 + (fw.maxRadius - 16) * (1 - (1 - t) * (1 - t));
+      if (fw.life >= fw.maxLife) {
+        this.frostWaves.splice(i, 1);
       }
     }
   }
@@ -1170,6 +1244,13 @@ export class GameRenderer {
     for (const jt of activeSim.jumpTokens) {
       this.drawJumpToken(ctx, jt, opts.frameTime);
     }
+    for (const it of activeSim.iceTiles) {
+      if (it.col < minVisCol || it.col > maxVisCol) continue;
+      this.drawIceTile(ctx, it, opts.frameTime);
+    }
+    for (const cb of activeSim.curlingBlocks) {
+      this.drawCurlingBlock(ctx, cb, opts.frameTime, renderAlpha);
+    }
     for (const sc of activeSim.shadowClones) {
       this.drawShadowClone(ctx, sc, opts.frameTime, renderAlpha, activeSim.worldHeight);
     }
@@ -1322,7 +1403,8 @@ export class GameRenderer {
       this.drawOnboardingCue(ctx, activeSim, opts.onboardingCue, opts.frameTime, camX);
     }
 
-    // 13. Pixel-gibs, dust particles & floating pops (smoothly interpolated!)
+    // 13. Pixel-gibs, dust particles, radial frost shockwaves & floating pops (smoothly interpolated!)
+    this.drawFrostWaves(ctx);
     this.drawParticles(ctx, renderAlpha);
     this.drawPops(ctx);
 
@@ -1525,7 +1607,7 @@ export class GameRenderer {
           const ceiling = isDoorCeilingMounted(tiles, col, row, cols, rows);
           this.drawExitDoor(ctx, x, y, time, false, 1, 0, ceiling);
         } else if (t === Tile.SPIKE) {
-          const dir = getStaticSpikeDir(tiles, col, row, cols, rows);
+          const dir = getSpikeDir4(tiles, col, row, cols, rows);
           this.drawStaticSpikes(ctx, x, y, dir);
         }
       }
@@ -3173,6 +3255,209 @@ export class GameRenderer {
     ctx.restore();
   }
 
+  private drawIceTile(
+    ctx: CanvasRenderingContext2D,
+    it: IceTileState,
+    time: number,
+  ): void {
+    // Disguised Black Ice is 100% invisible until stepped on (shows underlying normal brick)!
+    if (it.disguised && !it.revealed) return;
+    const x = it.col * TILE_SIZE;
+    const y = it.row * TILE_SIZE;
+    const revealPop = it.freezeAnimTicks > 0 ? it.freezeAnimTicks / 16 : 0;
+
+    ctx.save();
+    // Glossy cyan-white crystal ice cap over top half of brick
+    const capH = 22;
+    const grad = ctx.createLinearGradient(x, y, x, y + capH);
+    grad.addColorStop(0, '#ecfeff');
+    grad.addColorStop(0.45, '#a5f3fc');
+    grad.addColorStop(1, '#38bdf8');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, TILE_SIZE, capH);
+
+    // Subtle frosted translucent glaze down the rest of the tile
+    ctx.fillStyle = `rgba(165, 243, 252, ${0.28 + revealPop * 0.35})`;
+    ctx.fillRect(x, y + capH, TILE_SIZE, TILE_SIZE - capH);
+
+    // Diagonal crystal specular sheen
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.58)';
+    ctx.beginPath();
+    ctx.moveTo(x + 8, y + 1);
+    ctx.lineTo(x + 20, y + 1);
+    ctx.lineTo(x + 12, y + capH - 2);
+    ctx.lineTo(x + 3, y + capH - 2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.moveTo(x + 28, y + 1);
+    ctx.lineTo(x + 34, y + 1);
+    ctx.lineTo(x + 27, y + capH - 2);
+    ctx.lineTo(x + 22, y + capH - 2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Jagged little icicles hanging beneath the ice cap!
+    ctx.fillStyle = '#bae6fd';
+    ctx.strokeStyle = '#0284c7';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(x + 4, y + capH);
+    ctx.lineTo(x + 9, y + capH + 9);
+    ctx.lineTo(x + 14, y + capH);
+    ctx.lineTo(x + 25, y + capH);
+    ctx.lineTo(x + 29, y + capH + 6);
+    ctx.lineTo(x + 33, y + capH);
+    ctx.lineTo(x + 39, y + capH);
+    ctx.lineTo(x + 43, y + capH + 10);
+    ctx.lineTo(x + 46, y + capH);
+    ctx.fill();
+    ctx.stroke();
+
+    // Crisp top ice rim + bright reveal flash
+    ctx.strokeStyle = revealPop > 0 ? '#ffffff' : '#0369a1';
+    ctx.lineWidth = revealPop > 0 ? 2.6 : 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y + 1);
+    ctx.lineTo(x + TILE_SIZE, y + 1);
+    ctx.stroke();
+
+    // Animated diamond sparkle glint
+    const glintPhase = (time * 0.004 + it.col * 0.7 + it.row * 0.5) % 2.4;
+    if (glintPhase < 0.7) {
+      const gx = x + 12 + ((it.col * 17) % 24);
+      const gy = y + 7;
+      const r = Math.sin((glintPhase / 0.7) * Math.PI) * 3.8;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - r);
+      ctx.lineTo(gx + r * 0.45, gy);
+      ctx.lineTo(gx, gy + r);
+      ctx.lineTo(gx - r * 0.45, gy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private drawCurlingBlock(
+    ctx: CanvasRenderingContext2D,
+    b: CurlingBlockState,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    if (!b.active) return;
+    const rx = b.prevX + (b.x - b.prevX) * renderAlpha;
+    const ry = b.prevY + (b.y - b.prevY) * renderAlpha;
+    const cx = rx + b.w * 0.5;
+    const cy = ry + b.h * 0.5;
+
+    ctx.save();
+
+    // Horizontal frost speed-streaks trailing behind the sliding block
+    const trailDir = -b.dir;
+    const streakBaseX = b.dir < 0 ? rx + b.w : rx;
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.85)';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 4; i++) {
+      const sy = ry + 9 + i * 10;
+      const len = 14 + ((i * 9 + Math.floor(time * 0.05)) % 18);
+      ctx.beginPath();
+      ctx.moveTo(streakBaseX + trailDir * 2, sy);
+      ctx.lineTo(streakBaseX + trailDir * (2 + len), sy);
+      ctx.stroke();
+    }
+
+    // Frost spray puffs at bottom corners
+    ctx.fillStyle = 'rgba(236, 254, 255, 0.85)';
+    ctx.beginPath();
+    ctx.arc(rx + b.w * 0.5 + trailDir * 18, ry + b.h - 3, 4.5, 0, Math.PI * 2);
+    ctx.arc(rx + b.w * 0.5 + trailDir * 26, ry + b.h - 5, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Chunky crystal ice cube body
+    const grad = ctx.createLinearGradient(rx, ry, rx + b.w, ry + b.h);
+    grad.addColorStop(0, '#ecfeff');
+    grad.addColorStop(0.45, '#67e8f9');
+    grad.addColorStop(1, '#0284c7');
+    ctx.fillStyle = grad;
+    ctx.strokeStyle = '#0c4a6e';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.roundRect(rx + 2, ry + 2, b.w - 4, b.h - 4, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner specular highlight facet
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.beginPath();
+    ctx.roundRect(rx + 6, ry + 5, b.w - 16, 8, 4);
+    ctx.fill();
+
+    // Smug evil-grinned curling block face!
+    if (b.smugFace) {
+      const look = b.dir * 2.5;
+      // Angry tilted eyebrows
+      ctx.strokeStyle = '#0c4a6e';
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(cx - 12 + look, cy - 8);
+      ctx.lineTo(cx - 3 + look, cy - 4);
+      ctx.moveTo(cx + 12 + look, cy - 8);
+      ctx.lineTo(cx + 3 + look, cy - 4);
+      ctx.stroke();
+
+      // Glinting eyes
+      ctx.fillStyle = '#0c4a6e';
+      ctx.beginPath();
+      ctx.arc(cx - 6.5 + look, cy - 1.5, 2.6, 0, Math.PI * 2);
+      ctx.arc(cx + 6.5 + look, cy - 1.5, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx - 7.3 + look, cy - 2.3, 0.9, 0, Math.PI * 2);
+      ctx.arc(cx + 5.7 + look, cy - 2.3, 0.9, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Wide cheeky smug grin with white teeth
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0c4a6e';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx - 10 + look, cy + 7);
+      ctx.quadraticCurveTo(cx + look, cy + 16, cx + 10 + look, cy + 6);
+      ctx.quadraticCurveTo(cx + look, cy + 9, cx - 10 + look, cy + 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  private drawFrostWaves(ctx: CanvasRenderingContext2D): void {
+    for (const fw of this.frostWaves) {
+      const alpha = Math.max(0, 1 - fw.life / fw.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha * 0.85;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 6 * alpha + 2;
+      ctx.beginPath();
+      ctx.arc(fw.x, fw.y, fw.radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#ecfeff';
+      ctx.lineWidth = 2.5 * alpha + 1;
+      ctx.beginPath();
+      ctx.arc(fw.x, fw.y, Math.max(4, fw.radius - 6), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   private drawShadowClone(
     ctx: CanvasRenderingContext2D,
     c: ShadowCloneState,
@@ -3683,11 +3968,22 @@ export class GameRenderer {
       !p.panic &&
       p.doorRejectCooldown === 0;
 
-    const bob = p.onGround && Math.abs(p.vx) > 25 ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5 : 0;
+    const isScrambling = p.skidScrambling && p.alive && !p.won;
+    const isSkidding = (p.skidding || p.skidScrambling) && p.alive && !p.won;
+    const skidDir = Math.sign(p.vx) || p.facing;
+    const bob = isScrambling
+      ? Math.abs(Math.sin(time * 0.055)) * 2.4
+      : p.onGround && Math.abs(p.vx) > 25 && !p.skidding
+        ? Math.abs(Math.sin(p.runCycle * 2)) * 2.5
+        : 0;
     const tilt =
       p.pinballFloatTicks > 0
         ? Math.sin(time * 0.04) * 0.28
-        : Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
+        : isScrambling
+          ? 0.22 * p.facing
+          : isSkidding
+            ? -0.28 * skidDir
+            : Math.max(-0.15, Math.min(0.15, p.vx * 0.00045));
     ctx.translate(0, -bob);
     ctx.rotate(tilt);
     ctx.scale(p.scaleX, p.scaleY);
@@ -3698,10 +3994,53 @@ export class GameRenderer {
     const left = -w * 0.5;
     const top = -h;
 
-    const stride = p.onGround ? Math.sin(p.runCycle * 2) * 3.5 * fs : 2.5 * fs;
-    ctx.fillStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
-    ctx.fillRect(-7 * fs + stride, -3 * fs, 5 * fs, 4 * fs);
-    ctx.fillRect(2 * fs - stride, -3 * fs, 5 * fs, 4 * fs);
+    if (isSkidding) {
+      // Forward cyan-white frost spray plume shooting out from slipping feet!
+      ctx.save();
+      ctx.fillStyle = 'rgba(207, 250, 254, 0.85)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.4;
+      const sprayBaseX = skidDir * 8 * fs;
+      const wave = Math.sin(time * 0.045) * 2.5;
+      ctx.beginPath();
+      ctx.moveTo(sprayBaseX, 0);
+      ctx.quadraticCurveTo(sprayBaseX + skidDir * 9 * fs, -8 * fs + wave, sprayBaseX + skidDir * 15 * fs, -2 * fs);
+      ctx.quadraticCurveTo(sprayBaseX + skidDir * 8 * fs, -1 * fs, sprayBaseX, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (isScrambling) {
+      // Classic cartoon wheel-spin scramble legs: frantically running in p.facing while still sliding in skidDir!
+      const spin = time * 0.06 * p.facing;
+      const footColor = this.palette.isDark ? '#fef3c7' : this.palette.ink;
+      // Subtle translucent wheel-blur arc under the feet
+      ctx.save();
+      ctx.strokeStyle = 'rgba(103, 232, 249, 0.65)';
+      ctx.lineWidth = 2 * fs;
+      ctx.beginPath();
+      ctx.ellipse(0, -1 * fs, 10 * fs, 4.5 * fs, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      // Two rapidly cycling feet orbiting in a frantic sprint loop
+      ctx.fillStyle = footColor;
+      for (const phase of [0, Math.PI]) {
+        const fx = Math.cos(spin + phase) * 8.5 * fs - 2.5 * fs;
+        const fy = Math.sin(spin + phase) * 3.5 * fs - 3 * fs;
+        ctx.fillRect(fx, fy, 5.5 * fs, 4 * fs);
+      }
+    } else {
+      const stride = isSkidding
+        ? skidDir * 3.5 * fs
+        : p.onGround
+          ? Math.sin(p.runCycle * 2) * 3.5 * fs
+          : 2.5 * fs;
+      ctx.fillStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
+      ctx.fillRect(-7 * fs + stride, -3 * fs, 5 * fs, 4 * fs);
+      ctx.fillRect(2 * fs - stride, -3 * fs, 5 * fs, 4 * fs);
+    }
 
     // Helpless comic shrug stick arms (¯\_(ツ)_/¯) when attempting to jump at <= 0 jumps! (Frame 2)
     if (p.jumpShrugTicks > 0 && p.alive && !p.won) {
@@ -3719,6 +4058,37 @@ export class GameRenderer {
       ctx.moveTo(left + w, armY);
       ctx.lineTo(left + w + 7 * fs, armY - 3 * fs);
       ctx.lineTo(left + w + 11 * fs, armY - 10 * fs);
+      ctx.stroke();
+    } else if (isScrambling) {
+      // Frantic pumping sprint arms swinging toward p.facing while sliding backwards!
+      const pump = Math.sin(time * 0.06) * 7 * fs;
+      ctx.strokeStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
+      ctx.lineWidth = 2.4 * Math.max(0.8, fs);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      const armY = top + h * 0.54;
+      const frontX = p.facing > 0 ? left + w : left;
+      const backX = p.facing > 0 ? left : left + w;
+      ctx.beginPath();
+      // Front arm pumping furiously forward & up
+      ctx.moveTo(frontX, armY);
+      ctx.lineTo(frontX + p.facing * (7 * fs + pump * 0.4), armY - 4 * fs - Math.abs(pump) * 0.45);
+      // Back arm pumping opposite
+      ctx.moveTo(backX, armY);
+      ctx.lineTo(backX - p.facing * (7 * fs - pump * 0.4), armY - 2 * fs + pump * 0.5);
+      ctx.stroke();
+    } else if (isSkidding) {
+      // Panicked flailing windmill arms while skidding on ice!
+      const flail = Math.sin(time * 0.04) * 5 * fs;
+      ctx.strokeStyle = this.palette.isDark ? '#fef3c7' : this.palette.ink;
+      ctx.lineWidth = 2.3 * Math.max(0.8, fs);
+      ctx.lineCap = 'round';
+      const armY = top + h * 0.52;
+      ctx.beginPath();
+      ctx.moveTo(left, armY);
+      ctx.lineTo(left - 9 * fs, armY - 6 * fs + flail);
+      ctx.moveTo(left + w, armY);
+      ctx.lineTo(left + w + 9 * fs, armY - 6 * fs - flail);
       ctx.stroke();
     } else if (exitThumbsUp) {
       // Premature celebration / victory double thumbs-up! (Instantly cancels if a trap grabs/scares hero!)
@@ -3798,459 +4168,459 @@ export class GameRenderer {
     const lookX = p.won ? 0 : p.facing * 2.4;
     const eyeY = localTop + 11;
 
-      if (p.won || (p.smugTicks > 0 && !p.panic && !jumpDebtScared)) {
-        // Cheerful victorious / smug ^_^ face when settled in doorway or after regaining jumps!
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 2;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.arc(-4.6, eyeY + 1, 2.8, Math.PI * 1.1, Math.PI * 1.9);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(4.6, eyeY + 1, 2.8, Math.PI * 1.1, Math.PI * 1.9);
-        ctx.stroke();
+    if (p.won || (p.smugTicks > 0 && !p.panic && !jumpDebtScared)) {
+      // Cheerful victorious / smug ^_^ face when settled in doorway or after regaining jumps!
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY + 1, 2.8, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(4.6, eyeY + 1, 2.8, Math.PI * 1.1, Math.PI * 1.9);
+      ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(0, localTop + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
-        ctx.stroke();
-      } else if (exitThumbsUp) {
-        // Looking directly at the user with a big cheeky smiley face while giving double thumbs-up!
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(-4.3, eyeY, 3.6, 0, Math.PI * 2);
-        ctx.arc(4.3, eyeY, 3.6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, localTop + 17.5, 4.2, 0.15 * Math.PI, 0.85 * Math.PI);
+      ctx.stroke();
+    } else if (exitThumbsUp) {
+      // Looking directly at the user with a big cheeky smiley face while giving double thumbs-up!
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(-4.3, eyeY, 3.6, 0, Math.PI * 2);
+      ctx.arc(4.3, eyeY, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        // Centered pupils looking straight at the player/camera
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.3, eyeY, 1.7, 0, Math.PI * 2);
-        ctx.arc(4.3, eyeY, 1.7, 0, Math.PI * 2);
-        ctx.fill();
+      // Centered pupils looking straight at the player/camera
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.3, eyeY, 1.7, 0, Math.PI * 2);
+      ctx.arc(4.3, eyeY, 1.7, 0, Math.PI * 2);
+      ctx.fill();
 
-        // Happy sparkle glints
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(-5, eyeY - 1.1, 0.85, 0, Math.PI * 2);
-        ctx.arc(3.6, eyeY - 1.1, 0.85, 0, Math.PI * 2);
-        ctx.fill();
+      // Happy sparkle glints
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-5, eyeY - 1.1, 0.85, 0, Math.PI * 2);
+      ctx.arc(3.6, eyeY - 1.1, 0.85, 0, Math.PI * 2);
+      ctx.fill();
 
-        // Big cheeky smile
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(0, localTop + 17.5, 4.4, 0.1 * Math.PI, 0.9 * Math.PI);
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(-2.8, localTop + 17.8, 5.6, 1.5);
-      } else if (jumpShrugSad) {
-        // Looking straight at the user with a sad helpless face while shrugging ("NO JUMPS!!")
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(-4.6, eyeY, 4.2, 0, Math.PI * 2);
-        ctx.arc(4.6, eyeY, 4.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+      // Big cheeky smile
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(0, localTop + 17.5, 4.4, 0.1 * Math.PI, 0.9 * Math.PI);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-2.8, localTop + 17.8, 5.6, 1.5);
+    } else if (jumpShrugSad) {
+      // Looking straight at the user with a sad helpless face while shrugging ("NO JUMPS!!")
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY, 4.2, 0, Math.PI * 2);
+      ctx.arc(4.6, eyeY, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        // Centered pupils staring directly at the player/camera!
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.6, eyeY + 0.4, 1.6, 0, Math.PI * 2);
-        ctx.arc(4.6, eyeY + 0.4, 1.6, 0, Math.PI * 2);
-        ctx.fill();
-        // Sad watery shine
-        ctx.fillStyle = '#bae6fd';
-        ctx.beginPath();
-        ctx.arc(-5.4, eyeY - 1, 0.9, 0, Math.PI * 2);
-        ctx.arc(3.8, eyeY - 1, 0.9, 0, Math.PI * 2);
-        ctx.fill();
+      // Centered pupils staring directly at the player/camera!
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY + 0.4, 1.6, 0, Math.PI * 2);
+      ctx.arc(4.6, eyeY + 0.4, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+      // Sad watery shine
+      ctx.fillStyle = '#bae6fd';
+      ctx.beginPath();
+      ctx.arc(-5.4, eyeY - 1, 0.9, 0, Math.PI * 2);
+      ctx.arc(3.8, eyeY - 1, 0.9, 0, Math.PI * 2);
+      ctx.fill();
 
-        // Droopy sad eyebrows
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-8, eyeY - 3.6);
-        ctx.lineTo(-2.2, eyeY - 6);
-        ctx.moveTo(8, eyeY - 3.6);
-        ctx.lineTo(2.2, eyeY - 6);
-        ctx.stroke();
+      // Droopy sad eyebrows
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8, eyeY - 3.6);
+      ctx.lineTo(-2.2, eyeY - 6);
+      ctx.moveTo(8, eyeY - 3.6);
+      ctx.lineTo(2.2, eyeY - 6);
+      ctx.stroke();
 
-        // Sad downturned frown
-        ctx.beginPath();
-        ctx.arc(0, localTop + 23.2, 3.8, Math.PI * 1.15, Math.PI * 1.85);
-        ctx.stroke();
+      // Sad downturned frown
+      ctx.beginPath();
+      ctx.arc(0, localTop + 23.2, 3.8, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
 
-        // Nervous sweat drop
-        const dropY = localTop + 3 + ((time * 0.014) % 4);
-        ctx.fillStyle = '#38bdf8';
-        ctx.beginPath();
-        ctx.moveTo(14.5, dropY - 3);
-        ctx.quadraticCurveTo(16.8, dropY + 1, 14.5, dropY + 2.4);
-        ctx.quadraticCurveTo(12.2, dropY + 1, 14.5, dropY - 3);
-        ctx.fill();
-      } else if (jumpDebtScared && !pinballDizzy && !tetherTerrified) {
-        // Persistently scared/nervous face whenever at 0 jumps or in DEBT!! (returns to happy when > 0!)
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(-4.7, eyeY, 4.4, 0, Math.PI * 2);
-        ctx.arc(4.7, eyeY, 4.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+      // Nervous sweat drop
+      const dropY = localTop + 3 + ((time * 0.014) % 4);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(14.5, dropY - 3);
+      ctx.quadraticCurveTo(16.8, dropY + 1, 14.5, dropY + 2.4);
+      ctx.quadraticCurveTo(12.2, dropY + 1, 14.5, dropY - 3);
+      ctx.fill();
+    } else if (jumpDebtScared && !pinballDizzy && !tetherTerrified) {
+      // Persistently scared/nervous face whenever at 0 jumps or in DEBT!! (returns to happy when > 0!)
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-4.7, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.arc(4.7, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.7 + lookX * 0.4, eyeY, 1.4, 0, Math.PI * 2);
-        ctx.arc(4.7 + lookX * 0.4, eyeY, 1.4, 0, Math.PI * 2);
-        ctx.fill();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.7 + lookX * 0.4, eyeY, 1.4, 0, Math.PI * 2);
+      ctx.arc(4.7 + lookX * 0.4, eyeY, 1.4, 0, Math.PI * 2);
+      ctx.fill();
 
-        // Worried eyebrows
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-8, eyeY - 4.4);
-        ctx.lineTo(-2.2, eyeY - 6.2);
-        ctx.moveTo(8, eyeY - 4.4);
-        ctx.lineTo(2.2, eyeY - 6.2);
-        ctx.stroke();
+      // Worried eyebrows
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8, eyeY - 4.4);
+      ctx.lineTo(-2.2, eyeY - 6.2);
+      ctx.moveTo(8, eyeY - 4.4);
+      ctx.lineTo(2.2, eyeY - 6.2);
+      ctx.stroke();
 
-        // Wavy nervous frown mouth
-        ctx.beginPath();
-        ctx.moveTo(-4, localTop + 21);
-        ctx.quadraticCurveTo(-2, localTop + 19.2, 0, localTop + 21);
-        ctx.quadraticCurveTo(2, localTop + 22.4, 4, localTop + 20.6);
-        ctx.stroke();
+      // Wavy nervous frown mouth
+      ctx.beginPath();
+      ctx.moveTo(-4, localTop + 21);
+      ctx.quadraticCurveTo(-2, localTop + 19.2, 0, localTop + 21);
+      ctx.quadraticCurveTo(2, localTop + 22.4, 4, localTop + 20.6);
+      ctx.stroke();
 
-        // Sweat drop
-        const dropY = localTop + 4 + ((time * 0.015) % 4);
-        ctx.fillStyle = '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(14.5, dropY, 1.6, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (pinballDizzy) {
-        // Dizzy pinball spiral eyes (@_@) + panicked open mouth during multi-bumper combos!
-        const spin = time * 0.018;
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(-5, eyeY, 4.9, 0, Math.PI * 2);
-        ctx.arc(5, eyeY, 4.9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+      // Sweat drop
+      const dropY = localTop + 4 + ((time * 0.015) % 4);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(14.5, dropY, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (pinballDizzy) {
+      // Dizzy pinball spiral eyes (@_@) + panicked open mouth during multi-bumper combos!
+      const spin = time * 0.018;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-5, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.arc(5, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-        // Spinning spiral pupils
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.3;
-        for (const ex of [-5, 5]) {
-          ctx.beginPath();
-          for (let step = 0; step <= 14; step++) {
-            const frac = step / 14;
-            const ang = spin * (ex < 0 ? 1 : -1) + frac * Math.PI * 3.2;
-            const rad = frac * 3.4;
-            const sx = ex + Math.cos(ang) * rad;
-            const sy = eyeY + Math.sin(ang) * rad;
-            if (step === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          }
-          ctx.stroke();
+      // Spinning spiral pupils
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.3;
+      for (const ex of [-5, 5]) {
+        ctx.beginPath();
+        for (let step = 0; step <= 14; step++) {
+          const frac = step / 14;
+          const ang = spin * (ex < 0 ? 1 : -1) + frac * Math.PI * 3.2;
+          const rad = frac * 3.4;
+          const sx = ex + Math.cos(ang) * rad;
+          const sy = eyeY + Math.sin(ang) * rad;
+          if (step === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
         }
-
-        // Panicked open-O mouth
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.ellipse(0, localTop + 20.8, 3.6, 4.2, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.sizeMode === 'mega' && p.alive) {
-        // Puffed-up bloated MEGA face + worried eyes + sweat drop (Image 1!)
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(-4.6, eyeY, 4.4, 0, Math.PI * 2);
-        ctx.arc(4.6, eyeY, 4.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.6, eyeY + 0.5, 1.4, 0, Math.PI * 2);
-        ctx.arc(4.6, eyeY + 0.5, 1.4, 0, Math.PI * 2);
-        ctx.fill();
-        // Worried brows
-        ctx.beginPath();
-        ctx.moveTo(-7.8, eyeY - 4.6);
-        ctx.lineTo(-2.2, eyeY - 6.2);
-        ctx.moveTo(7.8, eyeY - 4.6);
-        ctx.lineTo(2.2, eyeY - 6.2);
-        ctx.stroke();
-        // Puffed-cheek >< mouth
-        ctx.beginPath();
-        ctx.arc(-3.5, localTop + 19.5, 2.4, -0.4 * Math.PI, 0.4 * Math.PI);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(3.5, localTop + 19.5, 2.4, 0.6 * Math.PI, 1.4 * Math.PI);
-        ctx.stroke();
-        ctx.fillStyle = '#38bdf8';
-        ctx.beginPath();
-        ctx.arc(9.5, localTop + 7, 1.8, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (tetherTerrified && tetherLook) {
-        // Scared face staring directly back at the bungee rope/anchor pulling the character!
-        const pupilDx = tetherLook.dx * 2.5;
-        const pupilDy = tetherLook.dy * 1.9;
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.7;
-        ctx.beginPath();
-        ctx.arc(-4.9, eyeY, 4.9, 0, Math.PI * 2);
-        ctx.arc(4.9, eyeY, 4.9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Terrified pupils locked onto the rope/anchor direction
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.9 + pupilDx, eyeY + pupilDy, 1.45, 0, Math.PI * 2);
-        ctx.arc(4.9 + pupilDx, eyeY + pupilDy, 1.45, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Worried angled eyebrows
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.6;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-8.4, eyeY - 5.2);
-        ctx.lineTo(-2.3, eyeY - 6.8);
-        ctx.moveTo(8.4, eyeY - 5.2);
-        ctx.lineTo(2.3, eyeY - 6.8);
-        ctx.stroke();
-
-        // Scared grimacing / gasping mouth
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.ellipse(pupilDx * 0.25, localTop + 20.6, 3.6, 3.9, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(pupilDx * 0.25 - 2.2, localTop + 18.2, 4.4, 1.6);
-
-        // Flying cyan sweat drops on the side opposite the rope
-        const sweatSide = tetherLook.dx <= 0 ? 1 : -1;
-        const dropY1 = localTop + 2 + ((time * 0.018) % 5);
-        const dropY2 = localTop + 9 + (((time + 140) * 0.018) % 5);
-        ctx.fillStyle = '#38bdf8';
-        for (const dy of [dropY1, dropY2]) {
-          const sx = sweatSide * 16;
-          ctx.beginPath();
-          ctx.moveTo(sx, dy - 3.4);
-          ctx.quadraticCurveTo(sx + sweatSide * 2.4, dy + 0.8, sx, dy + 2.4);
-          ctx.quadraticCurveTo(sx - sweatSide * 2.4, dy + 0.8, sx, dy - 3.4);
-          ctx.fill();
-        }
-      } else if (ringTerrified) {
-        // Crisp fearful face: wide eyes darting left & right + worried eyebrows + fearful mouth + sweat drop
-        const dartDir = Math.sin(time * 0.011) >= 0 ? 1 : -1;
-        const pupilShift = dartDir * 2.2;
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.7;
-        ctx.beginPath();
-        ctx.arc(-4.9, eyeY, 4.7, 0, Math.PI * 2);
-        ctx.arc(4.9, eyeY, 4.7, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        // Darting pupils looking left and right in fear
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.9 + pupilShift, eyeY, 1.45, 0, Math.PI * 2);
-        ctx.arc(4.9 + pupilShift, eyeY, 1.45, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Worried angled eyebrows
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.5;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-8.2, eyeY - 5.2);
-        ctx.lineTo(-2.4, eyeY - 6.6);
-        ctx.moveTo(8.2, eyeY - 5.2);
-        ctx.lineTo(2.4, eyeY - 6.6);
-        ctx.stroke();
-
-        // Clean fearful open-O / worried frown mouth
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.ellipse(0, localTop + 20.5, 3.1, 3.6, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Nervous cyan sweat drop beside head
-        const dropY = localTop + 3 + ((time * 0.016) % 5);
-        ctx.fillStyle = '#38bdf8';
-        ctx.beginPath();
-        ctx.moveTo(15.5, dropY - 3.5);
-        ctx.quadraticCurveTo(18, dropY + 1, 15.5, dropY + 2.5);
-        ctx.quadraticCurveTo(13, dropY + 1, 15.5, dropY - 3.5);
-        ctx.fill();
-      } else if (p.panic) {
-        const jitter = Math.sin(time * 0.45) * 0.9;
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.7;
-        ctx.beginPath();
-        ctx.arc(-5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
-        ctx.arc(5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-5.2 + lookX * 0.3 + jitter, eyeY, 1.3, 0, Math.PI * 2);
-        ctx.arc(5.2 + lookX * 0.3 - jitter, eyeY, 1.3, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.ellipse(lookX * 0.25, localTop + 20.5, 3.6, 4.6, 0, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = '#ffffff';
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(-4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
-        ctx.arc(4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.fillStyle = this.palette.ink;
-        ctx.beginPath();
-        ctx.arc(-4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
-        ctx.arc(4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.strokeStyle = this.palette.ink;
-        ctx.lineWidth = 1.6;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-2.5 + lookX * 0.4, localTop + 19);
-        ctx.quadraticCurveTo(lookX * 0.5, localTop + 21.5, 3 + lookX * 0.4, localTop + 18.5);
         ctx.stroke();
       }
 
-      ctx.restore(); // End proportional face scale
-      ctx.restore(); // End player transform
+      // Panicked open-O mouth
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(0, localTop + 20.8, 3.6, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (p.sizeMode === 'mega' && p.alive) {
+      // Puffed-up bloated MEGA face + worried eyes + sweat drop (Image 1!)
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.arc(4.6, eyeY, 4.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.6, eyeY + 0.5, 1.4, 0, Math.PI * 2);
+      ctx.arc(4.6, eyeY + 0.5, 1.4, 0, Math.PI * 2);
+      ctx.fill();
+      // Worried brows
+      ctx.beginPath();
+      ctx.moveTo(-7.8, eyeY - 4.6);
+      ctx.lineTo(-2.2, eyeY - 6.2);
+      ctx.moveTo(7.8, eyeY - 4.6);
+      ctx.lineTo(2.2, eyeY - 6.2);
+      ctx.stroke();
+      // Puffed-cheek >< mouth
+      ctx.beginPath();
+      ctx.arc(-3.5, localTop + 19.5, 2.4, -0.4 * Math.PI, 0.4 * Math.PI);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(3.5, localTop + 19.5, 2.4, 0.6 * Math.PI, 1.4 * Math.PI);
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(9.5, localTop + 7, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (tetherTerrified && tetherLook) {
+      // Scared face staring directly back at the bungee rope/anchor pulling the character!
+      const pupilDx = tetherLook.dx * 2.5;
+      const pupilDy = tetherLook.dy * 1.9;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(-4.9, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.arc(4.9, eyeY, 4.9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-      // Floating cyan HIDDEN ✓ badge while cloaked during an active Shrink Ring
-      if (p.isCloaked && hasActiveRing && p.alive && !p.won) {
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.font = '800 9.5px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const bx = rx + p.w * 0.5;
-        const by = (p.gravityDir === 1 ? ry - 12 : ry + p.h + 12) + Math.sin(time * 0.01) * 1.5;
-        const label = 'HIDDEN ✓';
-        const bw = ctx.measureText(label).width + 10;
-        ctx.fillStyle = 'rgba(12, 74, 110, 0.9)';
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 1.2;
+      // Terrified pupils locked onto the rope/anchor direction
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.9 + pupilDx, eyeY + pupilDy, 1.45, 0, Math.PI * 2);
+      ctx.arc(4.9 + pupilDx, eyeY + pupilDy, 1.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Worried angled eyebrows
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8.4, eyeY - 5.2);
+      ctx.lineTo(-2.3, eyeY - 6.8);
+      ctx.moveTo(8.4, eyeY - 5.2);
+      ctx.lineTo(2.3, eyeY - 6.8);
+      ctx.stroke();
+
+      // Scared grimacing / gasping mouth
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(pupilDx * 0.25, localTop + 20.6, 3.6, 3.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(pupilDx * 0.25 - 2.2, localTop + 18.2, 4.4, 1.6);
+
+      // Flying cyan sweat drops on the side opposite the rope
+      const sweatSide = tetherLook.dx <= 0 ? 1 : -1;
+      const dropY1 = localTop + 2 + ((time * 0.018) % 5);
+      const dropY2 = localTop + 9 + (((time + 140) * 0.018) % 5);
+      ctx.fillStyle = '#38bdf8';
+      for (const dy of [dropY1, dropY2]) {
+        const sx = sweatSide * 16;
         ctx.beginPath();
-        ctx.roundRect(bx - bw * 0.5, by - 7.5, bw, 15, 7);
+        ctx.moveTo(sx, dy - 3.4);
+        ctx.quadraticCurveTo(sx + sweatSide * 2.4, dy + 0.8, sx, dy + 2.4);
+        ctx.quadraticCurveTo(sx - sweatSide * 2.4, dy + 0.8, sx, dy - 3.4);
         ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = '#e0f2fe';
-        ctx.fillText(label, bx, by + 0.5);
-        ctx.restore();
       }
+    } else if (ringTerrified) {
+      // Crisp fearful face: wide eyes darting left & right + worried eyebrows + fearful mouth + sweat drop
+      const dartDir = Math.sin(time * 0.011) >= 0 ? 1 : -1;
+      const pupilShift = dartDir * 2.2;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(-4.9, eyeY, 4.7, 0, Math.PI * 2);
+      ctx.arc(4.9, eyeY, 4.7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
 
-      // Overhead Jump Tax Pill whenever room has a jump budget! (Frames 1-3)
-      if (p.jumpsRemaining !== null && p.alive && !p.won) {
-        const rem = p.jumpsRemaining;
-        const shakeX = rem < 0 ? Math.sin(time * 0.08) * 2.5 : 0;
-        const px = rx + p.w * 0.5 + shakeX;
-        const py = (p.gravityDir === 1 ? ry - 18 : ry + p.h + 18);
-        const label =
-          rem < 0
-            ? `JUMPS: ${rem} (DEBT!!)`
-            : rem === 0
-              ? '🔒 JUMPS: 0'
-              : `↑ JUMPS: ${rem}`;
-        const pillW = rem < 0 ? 112 : rem === 0 ? 80 : 76;
-        const bg =
-          rem < 0
-            ? '#7f1d1d'
-            : rem === 0
-              ? Math.floor(time / 180) % 2 === 0
-                ? '#dc2626'
-                : '#991b1b'
-              : rem === 1
-                ? '#d97706'
-                : '#65a30d';
-        const border = rem <= 0 ? '#fecaca' : rem === 1 ? '#fef08a' : '#ecfccb';
+      // Darting pupils looking left and right in fear
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.9 + pupilShift, eyeY, 1.45, 0, Math.PI * 2);
+      ctx.arc(4.9 + pupilShift, eyeY, 1.45, 0, Math.PI * 2);
+      ctx.fill();
 
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        if (rem === 0) {
-          // Radial red warning ticks around 🔒 JUMPS: 0 pill (Frame 2)
-          ctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
-          ctx.lineWidth = 1.5;
-          for (let i = 0; i < 6; i++) {
-            const ang = (i / 6) * Math.PI * 2;
-            ctx.beginPath();
-            ctx.moveTo(px + Math.cos(ang) * (pillW * 0.5 + 3), py + Math.sin(ang) * 11);
-            ctx.lineTo(px + Math.cos(ang) * (pillW * 0.5 + 7), py + Math.sin(ang) * 15);
-            ctx.stroke();
-          }
-        }
-        ctx.fillStyle = bg;
-        ctx.strokeStyle = border;
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.roundRect(px - pillW * 0.5, py - 9, pillW, 18, 9);
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = '800 9.5px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText(label, px, py + 0.5);
-        ctx.restore();
-      }
+      // Worried angled eyebrows
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-8.2, eyeY - 5.2);
+      ctx.lineTo(-2.4, eyeY - 6.6);
+      ctx.moveTo(8.2, eyeY - 5.2);
+      ctx.lineTo(2.4, eyeY - 6.6);
+      ctx.stroke();
 
-      // Floating cyan ⇄ indicator above hero whenever Left/Right controls are inverted!
-      if (p.controlsReversed && p.alive && !p.won) {
-        const bobIcon = Math.sin(time * 0.012) * 2.5;
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.font = '800 13px "JetBrains Mono", monospace';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const ix = rx + p.w * 0.5;
-        const iy = (p.gravityDir === 1 ? ry - 12 : ry + p.h + 12) + bobIcon;
-        ctx.fillStyle = 'rgba(20, 16, 14, 0.84)';
-        ctx.beginPath();
-        ctx.roundRect(ix - 11, iy - 8, 22, 16, 5);
-        ctx.fill();
-        ctx.fillStyle = '#22d3ee';
-        ctx.fillText('⇄', ix, iy + 0.5);
-        ctx.restore();
-      }
+      // Clean fearful open-O / worried frown mouth
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(0, localTop + 20.5, 3.1, 3.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Nervous cyan sweat drop beside head
+      const dropY = localTop + 3 + ((time * 0.016) % 5);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.moveTo(15.5, dropY - 3.5);
+      ctx.quadraticCurveTo(18, dropY + 1, 15.5, dropY + 2.5);
+      ctx.quadraticCurveTo(13, dropY + 1, 15.5, dropY - 3.5);
+      ctx.fill();
+    } else if (p.panic) {
+      const jitter = Math.sin(time * 0.45) * 0.9;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.7;
+      ctx.beginPath();
+      ctx.arc(-5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
+      ctx.arc(5.2 + lookX * 0.3, eyeY, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-5.2 + lookX * 0.3 + jitter, eyeY, 1.3, 0, Math.PI * 2);
+      ctx.arc(5.2 + lookX * 0.3 - jitter, eyeY, 1.3, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.ellipse(lookX * 0.25, localTop + 20.5, 3.6, 4.6, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(-4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
+      ctx.arc(4.2 + lookX * 0.5, eyeY, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.palette.ink;
+      ctx.beginPath();
+      ctx.arc(-4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
+      ctx.arc(4.2 + lookX, eyeY, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = this.palette.ink;
+      ctx.lineWidth = 1.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-2.5 + lookX * 0.4, localTop + 19);
+      ctx.quadraticCurveTo(lookX * 0.5, localTop + 21.5, 3 + lookX * 0.4, localTop + 18.5);
+      ctx.stroke();
     }
 
+    ctx.restore(); // End proportional face scale
+    ctx.restore(); // End player transform
+
+    // Floating cyan HIDDEN ✓ badge while cloaked during an active Shrink Ring
+    if (p.isCloaked && hasActiveRing && p.alive && !p.won) {
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '800 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const bx = rx + p.w * 0.5;
+      const by = (p.gravityDir === 1 ? ry - 12 : ry + p.h + 12) + Math.sin(time * 0.01) * 1.5;
+      const label = 'HIDDEN ✓';
+      const bw = ctx.measureText(label).width + 10;
+      ctx.fillStyle = 'rgba(12, 74, 110, 0.9)';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(bx - bw * 0.5, by - 7.5, bw, 15, 7);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.fillText(label, bx, by + 0.5);
+      ctx.restore();
+    }
+
+    // Overhead Jump Tax Pill whenever room has a jump budget! (Frames 1-3)
+    if (p.jumpsRemaining !== null && p.alive && !p.won) {
+      const rem = p.jumpsRemaining;
+      const shakeX = rem < 0 ? Math.sin(time * 0.08) * 2.5 : 0;
+      const px = rx + p.w * 0.5 + shakeX;
+      const py = (p.gravityDir === 1 ? ry - 18 : ry + p.h + 18);
+      const label =
+        rem < 0
+          ? `JUMPS: ${rem} (DEBT!!)`
+          : rem === 0
+            ? '🔒 JUMPS: 0'
+            : `↑ JUMPS: ${rem}`;
+      const pillW = rem < 0 ? 112 : rem === 0 ? 80 : 76;
+      const bg =
+        rem < 0
+          ? '#7f1d1d'
+          : rem === 0
+            ? Math.floor(time / 180) % 2 === 0
+              ? '#dc2626'
+              : '#991b1b'
+            : rem === 1
+              ? '#d97706'
+              : '#65a30d';
+      const border = rem <= 0 ? '#fecaca' : rem === 1 ? '#fef08a' : '#ecfccb';
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (rem === 0) {
+        // Radial red warning ticks around 🔒 JUMPS: 0 pill (Frame 2)
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.72)';
+        ctx.lineWidth = 1.5;
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          ctx.beginPath();
+          ctx.moveTo(px + Math.cos(ang) * (pillW * 0.5 + 3), py + Math.sin(ang) * 11);
+          ctx.lineTo(px + Math.cos(ang) * (pillW * 0.5 + 7), py + Math.sin(ang) * 15);
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = bg;
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(px - pillW * 0.5, py - 9, pillW, 18, 9);
+      ctx.fill();
+      ctx.stroke();
+      ctx.font = '800 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(label, px, py + 0.5);
+      ctx.restore();
+    }
+
+    // Floating cyan ⇄ indicator above hero whenever Left/Right controls are inverted!
+    if (p.controlsReversed && p.alive && !p.won) {
+      const bobIcon = Math.sin(time * 0.012) * 2.5;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = '800 13px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const ix = rx + p.w * 0.5;
+      const iy = (p.gravityDir === 1 ? ry - 12 : ry + p.h + 12) + bobIcon;
+      ctx.fillStyle = 'rgba(20, 16, 14, 0.84)';
+      ctx.beginPath();
+      ctx.roundRect(ix - 11, iy - 8, 22, 16, 5);
+      ctx.fill();
+      ctx.fillStyle = '#22d3ee';
+      ctx.fillText('⇄', ix, iy + 0.5);
+      ctx.restore();
+    }
+  }
+
   private drawGhost(
-      ctx: CanvasRenderingContext2D,
-      g: GhostRenderFrame,
-      time: number,
-      renderAlpha = 1,
-      worldWidth = WORLD_WIDTH,
-    ): void {
+    ctx: CanvasRenderingContext2D,
+    g: GhostRenderFrame,
+    time: number,
+    renderAlpha = 1,
+    worldWidth = WORLD_WIDTH,
+  ): void {
     const p = g.player;
     if (p.alive) {
       this.drawPlayer(ctx, p, g.color, g.alpha, time, renderAlpha);

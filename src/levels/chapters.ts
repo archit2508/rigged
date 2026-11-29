@@ -3,7 +3,9 @@ import {
   Tile,
   type CloakTileDef,
   type CrackedFloorDef,
+  type CurlingBlockDef,
   type HyperBumperDef,
+  type IceTileDef,
   type JumpTokenDef,
   type RoomData,
   type RoomEvent,
@@ -15,7 +17,6 @@ import {
 } from '../engine/types.ts';
 import type { LevelPack } from '../services/types.ts';
 import { BOOTCAMP_ROOMS, parseAsciiRoom } from './bootcamp.ts';
-import { buildShadowCloneVariant } from '../engine/traps/shadowCloneTrap.ts';
 
 function makeLevel(
   id: string,
@@ -35,6 +36,8 @@ function makeLevel(
     jumpTokens?: readonly JumpTokenDef[];
     checkpointJumpRefills?: Readonly<Record<string, number>>;
     shadowClones?: readonly ShadowCloneDef[];
+    iceTiles?: readonly IceTileDef[];
+    curlingBlocks?: readonly CurlingBlockDef[];
     isFreeTeaser?: boolean;
     teaserClearRate?: string;
   },
@@ -58,50 +61,94 @@ function makeLevel(
     jumpTokens: extra?.jumpTokens,
     checkpointJumpRefills: extra?.checkpointJumpRefills,
     shadowClones: extra?.shadowClones,
+    iceTiles: extra?.iceTiles,
+    curlingBlocks: extra?.curlingBlocks,
     isFreeTeaser: extra?.isFreeTeaser,
     teaserClearRate: extra?.teaserClearRate,
   };
 }
 
-const SHOWCASE_SHADOW_BUNDLE = buildShadowCloneVariant('both', {
-  id: 'sc-showcase',
-  delayTicks: 52,
-  minEscapeDistPx: 72,
-  stalkerLabel: 'DEJA VU!!',
-  mirrorSpawnCol: 25,
-  mirrorSpawnRow: 6,
-  mirrorAxisCol: 22,
-  mirrorTriggerMinCol: 17,
-  mirrorTriggerMaxCol: 19,
-  mirrorLabel: 'MIRROR MATCH!!',
-});
-
 /**
- * Dedicated 28x9 playtest showcase stage for Shadow Clone (Delayed Stalker + Real-Time Mirror Twin).
- * Beat 1: Start (1,6) with Delayed Stalker (delayTicks: 52, "DEJA VU!!") -> jump pit (5-6) -> Fake Exit at (11,6) ->
- *         U-turn left and leap OVER your own charging Shadow Clone to climb (8,5) -> upper platform (3-6,4) -> Checkpoint (14,6)!
- * Beat 2: Entering col 17 triggers "MIRROR MATCH!!" (Mirror Clone bursting out of Exit at (25,6), axisCol: 22).
- *         Walk right without jumping to bait the Mirror Clone straight into the (21-22) spike pit ("BAITED!!"), then jump into Exit (25,6)!
- * Accessible via `?level=showcase-shadow` or `window.__RIGGED_APP__.playShowcaseShadow()`.
+ * Dedicated 28x9 playtest showcase stage for Frictionless Ice Slide + Flash-Freeze Wave + Curling Ice Block.
+ * Beat 1: Start (1,6) -> disguised Black Ice on cols 5-7 ("SLIPPERY!!") right before spike pit (8-9) ->
+ *         gleaming icy runway (10-16) under floating Checkpoint C (13,4) with horizontal wall spikes at (16,5-6) ("NO BRAKES!!").
+ * Beat 2: Drop past C onto dry bricks (18-25) -> stepping into col 19 fires Flash-Freeze ("FLASH FREEZE!!") across 18-25
+ *         AND spawns a smug Curling Ice Block at (25,6) rocketing LEFT at 295 px/s ("STRIKE!!") -> hop over to raised GOAL (26,5)!
+ * Accessible via `?level=showcase-ice` or `window.__RIGGED_APP__.playShowcaseIce()`.
  */
-export const SHADOW_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-shadow',
-  'SHADOW CLONE SHOWCASE',
-  'Your past self hunts you.',
+export const ICE_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-ice',
+  'ICE SLIDE SHOWCASE',
+  'Friction is optional.',
   [
     '############################',
     '#..........................#',
     '#..........................#',
     '#..........................#',
-    '#..####....................#',
-    '#.......##.................#',
-    '#S.........F..C..........E.#',
-    '#####..##############..#####',
-    '#####^^##############^^#####',
+    '#............C.............#',
+    '#...........###.^#........E#',
+    '#S..............^#........##',
+    '########..##################',
+    '########^^##################',
   ],
   {
-    shadowClones: SHOWCASE_SHADOW_BUNDLE.shadowClones,
-    events: SHOWCASE_SHADOW_BUNDLE.events,
+    iceTiles: [
+      // Disguised Black Ice right before the first spike pit
+      { col: 5, row: 7, disguised: true },
+      { col: 6, row: 7, disguised: true },
+      { col: 7, row: 7, disguised: true },
+      // Gleaming icy runway beneath Checkpoint C leading into horizontal wall spikes
+      { col: 10, row: 7, disguised: false },
+      { col: 11, row: 7, disguised: false },
+      { col: 12, row: 7, disguised: false },
+      { col: 13, row: 7, disguised: false },
+      { col: 14, row: 7, disguised: false },
+      { col: 15, row: 7, disguised: false },
+      { col: 16, row: 7, disguised: false },
+    ],
+    events: [
+      {
+        id: 'ice-no-brakes-callout',
+        trigger: { type: 'enter_zone', minCol: 14, maxCol: 15, minRow: 6, maxRow: 6 },
+        action: {
+          type: 'spawn_tiles',
+          cells: [],
+          label: 'NO BRAKES!!',
+        },
+      },
+      {
+        id: 'ice-beat2-flash-freeze',
+        trigger: { type: 'enter_zone', minCol: 19, maxCol: 20 },
+        action: {
+          type: 'flash_freeze',
+          originCol: 19,
+          originRow: 7,
+          cells: [
+            { col: 18, row: 7 },
+            { col: 19, row: 7 },
+            { col: 20, row: 7 },
+            { col: 21, row: 7 },
+            { col: 22, row: 7 },
+            { col: 23, row: 7 },
+            { col: 24, row: 7 },
+            { col: 25, row: 7 },
+          ],
+          label: 'FLASH FREEZE!!',
+        },
+      },
+      {
+        id: 'ice-beat2-curling-strike',
+        trigger: { type: 'enter_zone', minCol: 19, maxCol: 20 },
+        action: {
+          type: 'spawn_curling_block',
+          col: 25,
+          row: 6,
+          dir: -1,
+          speed: 295,
+          label: 'STRIKE!!',
+        },
+      },
+    ],
   },
 );
 

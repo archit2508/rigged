@@ -78,6 +78,23 @@ import {
   type ShadowCloneState,
 } from './traps/shadowCloneTrap.ts';
 
+import {
+  ICE_AIR_DECEL,
+  ICE_GROUND_ACCEL,
+  ICE_GROUND_DECEL,
+  ICE_GROUND_TURN_ACCEL,
+  ICE_MAX_RUN_SPEED,
+  applyFlashFreeze,
+  createCurlingBlockState,
+  createCurlingBlockStates,
+  createIceTileStates,
+  evaluatePlayerOnIce,
+  snapshotCurlingBlocks,
+  stepCurlingBlocks,
+  type CurlingBlockState,
+  type IceTileState,
+} from './traps/iceSlideTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
@@ -89,6 +106,7 @@ export type {
 } from './traps/sizeRayTrap.ts';
 export type { JumpTokenState } from './traps/jumpTaxTrap.ts';
 export type { PlayerPoseSnapshot, ShadowCloneState } from './traps/shadowCloneTrap.ts';
+export type { CurlingBlockState, IceTileState } from './traps/iceSlideTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -166,6 +184,11 @@ export interface PlayerState {
   jumpsRemaining: number | null;
   jumpShrugTicks: number;
   jumpShrugCooldown: number;
+  onIce: boolean;
+  skidding: boolean;
+  skidScrambling: boolean;
+  skidTicks: number;
+  iceJumpCarry: boolean;
   alive: boolean;
   won: boolean;
   deathCause?: DeathCause;
@@ -371,11 +394,19 @@ export function getSpikeDir4(
   const solidAbove = isSolidSurface(col, row - 1);
   const solidLeft = isSolidSurface(col - 1, row);
   const solidRight = isSolidSurface(col + 1, row);
+  const spikeAbove = row > 0 && tiles[tileIndex(col, row - 1, cols)] === Tile.SPIKE;
+  const spikeBelow = row + 1 < rows && tiles[tileIndex(col, row + 1, cols)] === Tile.SPIKE;
+
+  // Vertical wall-spike column (e.g. 2+ stacked wall spikes touching a floor)
+  if (solidRight && !solidLeft && (spikeAbove || spikeBelow)) return 'left';
+  if (solidLeft && !solidRight && (spikeAbove || spikeBelow)) return 'right';
 
   if (solidBelow && !solidAbove) return 'up';
   if (solidAbove && !solidBelow) return 'down';
-  if (solidLeft && !solidRight) return 'right';
-  if (solidRight && !solidLeft) return 'left';
+  if (!solidBelow && !solidAbove) {
+    if (solidLeft && !solidRight) return 'right';
+    if (solidRight && !solidLeft) return 'left';
+  }
   if (solidBelow) return 'up';
   if (solidAbove) return 'down';
   if (solidLeft) return 'right';
@@ -508,6 +539,8 @@ export class Simulation {
   jumpTokens: JumpTokenState[] = [];
   playerHistory: PlayerPoseSnapshot[] = [];
   shadowClones: ShadowCloneState[] = [];
+  iceTiles: IceTileState[] = [];
+  curlingBlocks: CurlingBlockState[] = [];
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -624,6 +657,11 @@ export class Simulation {
       jumpsRemaining,
       jumpShrugTicks: 0,
       jumpShrugCooldown: 0,
+      onIce: false,
+      skidding: false,
+      skidScrambling: false,
+      skidTicks: 0,
+      iceJumpCarry: false,
       alive: true,
       won: false,
     };
@@ -654,6 +692,8 @@ export class Simulation {
     this.jumpTokens = createJumpTokenStates(this.room.jumpTokens);
     this.playerHistory = [];
     this.shadowClones = createShadowCloneStates(this.room.shadowClones);
+    this.iceTiles = createIceTileStates(this.room.iceTiles);
+    this.curlingBlocks = createCurlingBlockStates(this.room.curlingBlocks);
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -813,6 +853,7 @@ export class Simulation {
       d.prevY = d.y;
     }
     snapshotCloakTiles(this.cloakTiles);
+    snapshotCurlingBlocks(this.curlingBlocks);
     snapshotShrinkRings(this.shrinkRings);
     snapshotTetherAnchors(this.tetherAnchors);
     snapshotShadowClones(this.shadowClones);
@@ -873,18 +914,40 @@ export class Simulation {
     const sizeSpec = PLAYER_SIZE_TABLE[p.sizeMode];
     p.sizeAnimScale += (sizeSpec.visualScale - p.sizeAnimScale) * 0.25;
 
-    // 3. Snappy horizontal acceleration / turn / stop (respects Reverse Controls, Speed Scale & Size!)
+    // 3. Snappy horizontal acceleration / turn / stop (respects Reverse Controls, Speed Scale, Size & Frictionless Ice!)
+    p.onIce = evaluatePlayerOnIce({
+      iceTiles: this.iceTiles,
+      px: p.x,
+      py: p.y,
+      pw: p.w,
+      ph: p.h,
+      gravityDir: p.gravityDir,
+      onGround: p.onGround,
+      events,
+    });
     const rawMoveDir = (right ? 1 : 0) - (left ? 1 : 0);
     const moveDir =
       p.controlLockTicks > 0 ? 0 : p.controlsReversed ? -rawMoveDir : rawMoveDir;
-    const maxRunSpeed = MAX_RUN_SPEED * p.speedScale * sizeSpec.speedMult;
+    if (p.onGround && !p.onIce) {
+      p.iceJumpCarry = false;
+    }
+    const useIceSpeedCap = (p.onGround && p.onIce) || (!p.onGround && p.iceJumpCarry);
+    const baseMaxSpeed = useIceSpeedCap ? ICE_MAX_RUN_SPEED : MAX_RUN_SPEED;
+    const maxRunSpeed = baseMaxSpeed * p.speedScale * sizeSpec.speedMult;
+    const groundAccel = p.onIce ? ICE_GROUND_ACCEL : GROUND_ACCEL;
+    const groundTurnAccel = p.onIce
+      ? Math.abs(p.vx) > 200
+        ? ICE_GROUND_TURN_ACCEL * 0.72
+        : ICE_GROUND_TURN_ACCEL
+      : GROUND_TURN_ACCEL;
+    const groundDecel = p.onIce ? ICE_GROUND_DECEL : GROUND_DECEL;
     if (moveDir !== 0) {
       p.facing = moveDir as 1 | -1;
       const reversing = p.vx !== 0 && Math.sign(p.vx) !== moveDir;
       const accel = p.onGround
         ? reversing
-          ? GROUND_TURN_ACCEL
-          : GROUND_ACCEL
+          ? groundTurnAccel
+          : groundAccel
         : reversing
           ? AIR_TURN_ACCEL
           : AIR_ACCEL;
@@ -893,13 +956,41 @@ export class Simulation {
         p.vx = Math.sign(p.vx) * maxRunSpeed;
       }
     } else if (p.controlLockTicks === 0) {
-      const decel = p.onGround ? GROUND_DECEL : AIR_DECEL;
+      const decel = p.onGround ? groundDecel : p.iceJumpCarry ? ICE_AIR_DECEL : AIR_DECEL;
       const stepDecel = decel * FIXED_DT;
       if (Math.abs(p.vx) <= stepDecel) {
         p.vx = 0;
       } else {
         p.vx -= Math.sign(p.vx) * stepDecel;
       }
+    }
+    p.skidding =
+      p.onGround &&
+      p.onIce &&
+      Math.abs(p.vx) > 90 &&
+      (moveDir === 0 || Math.sign(p.vx) !== moveDir);
+    p.skidScrambling =
+      p.onGround &&
+      p.onIce &&
+      Math.abs(p.vx) > 45 &&
+      moveDir !== 0 &&
+      Math.sign(p.vx) !== moveDir;
+    if (p.skidding || p.skidScrambling) {
+      p.skidTicks++;
+      if (p.skidTicks % 3 === 1) {
+        events.push({
+          type: 'ice_skid',
+          x: p.x + p.w * 0.5,
+          y: p.gravityDir === 1 ? p.y + p.h : p.y,
+          dir: (Math.sign(p.vx) || 1) as 1 | -1,
+        });
+      }
+      if (p.skidScrambling || Math.abs(p.vx) > 220) {
+        p.panic = true;
+        p.panicTicks = Math.max(p.panicTicks, 12);
+      }
+    } else {
+      p.skidTicks = 0;
     }
 
     // 3b. Bungee Tether 2-Phase Deterministic Elastic Physics (continuous reel-back + YOINK!! snap)
@@ -942,6 +1033,7 @@ export class Simulation {
       (p.jumpsRemaining === null || p.jumpsRemaining > 0)
     ) {
       p.vy = -JUMP_SPEED * p.jumpScale * sizeSpec.jumpMult * p.gravityDir;
+      p.iceJumpCarry = p.onIce;
       p.onGround = false;
       p.coyoteTimer = 0;
       p.jumpBufferTimer = 0;
@@ -988,6 +1080,36 @@ export class Simulation {
     p.y += p.vy * FIXED_DT;
     p.onGround = false;
     this.resolveVerticalCollisions(prevOnGround, events);
+
+    // 7b. Realistic Ice Landing Slide: landing on slippery ice with horizontal momentum carries into a slide!
+    if (!prevOnGround && p.onGround) {
+      const landedOnIce = evaluatePlayerOnIce({
+        iceTiles: this.iceTiles,
+        px: p.x,
+        py: p.y,
+        pw: p.w,
+        ph: p.h,
+        gravityDir: p.gravityDir,
+        onGround: true,
+        events,
+      });
+      p.onIce = landedOnIce;
+      if (landedOnIce && Math.abs(p.vx) > 30) {
+        const cap = ICE_MAX_RUN_SPEED * p.speedScale * sizeSpec.speedMult;
+        const carrySpeed = Math.min(cap, Math.max(Math.abs(p.vx) * 1.12, 135));
+        p.vx = Math.sign(p.vx) * carrySpeed;
+        p.skidding = true;
+        events.push({
+          type: 'ice_skid',
+          x: p.x + p.w * 0.5,
+          y: p.gravityDir === 1 ? p.y + p.h : p.y,
+          dir: (Math.sign(p.vx) || 1) as 1 | -1,
+        });
+      }
+      if (!landedOnIce) {
+        p.iceJumpCarry = false;
+      }
+    }
 
     if (p.onGround && Math.abs(p.vx) > 25) {
       p.runCycle += Math.abs(p.vx) * FIXED_DT * 0.09;
@@ -1042,6 +1164,14 @@ export class Simulation {
     stepJumpTokens({
       tokens: this.jumpTokens,
       p,
+      events,
+    });
+    stepCurlingBlocks({
+      blocks: this.curlingBlocks,
+      tiles: this.tiles,
+      cols: this.cols,
+      rows: this.rows,
+      worldWidth: this.worldWidth,
       events,
     });
     if (this.hasMoved) {
@@ -2337,6 +2467,32 @@ export class Simulation {
           label: clone.label ?? 'MIRROR MATCH!!',
         });
       }
+    } else if (act.type === 'flash_freeze') {
+      applyFlashFreeze({
+        iceTiles: this.iceTiles,
+        cells: act.cells,
+        originCol: act.originCol,
+        originRow: act.originRow,
+        label: act.label,
+        events,
+      });
+    } else if (act.type === 'spawn_curling_block') {
+      const block = createCurlingBlockState({
+        id: `${ev.id}_${this.curlingBlocks.length}`,
+        col: act.col,
+        row: act.row,
+        dir: act.dir,
+        speed: act.speed,
+        lethal: true,
+        smugFace: true,
+      });
+      this.curlingBlocks.push(block);
+      events.push({
+        type: 'curling_spawn',
+        x: block.x + block.w * 0.5,
+        y: block.y + block.h * 0.5,
+        label: act.label ?? 'STRIKE!!',
+      });
     }
   }
 
@@ -2388,11 +2544,32 @@ export class Simulation {
     for (let row = minRow; row <= maxRow; row++) {
       for (let col = minCol; col <= maxCol; col++) {
         if (this.tiles[tileIndex(col, row, this.cols)] === Tile.SPIKE) {
-          const dir = getStaticSpikeDir(this.tiles, col, row, this.cols, this.rows);
-          const sx = col * TILE_SIZE + 8;
-          const sw = TILE_SIZE - 16;
-          const sh = 20;
-          const sy = dir === 'up' ? (row + 1) * TILE_SIZE - sh : row * TILE_SIZE;
+          const dir = getSpikeDir4(this.tiles, col, row, this.cols, this.rows);
+          let sx: number;
+          let sy: number;
+          let sw: number;
+          let sh: number;
+          if (dir === 'up') {
+            sx = col * TILE_SIZE + 8;
+            sy = (row + 1) * TILE_SIZE - 20;
+            sw = TILE_SIZE - 16;
+            sh = 20;
+          } else if (dir === 'down') {
+            sx = col * TILE_SIZE + 8;
+            sy = row * TILE_SIZE;
+            sw = TILE_SIZE - 16;
+            sh = 20;
+          } else if (dir === 'left') {
+            sx = (col + 1) * TILE_SIZE - 20;
+            sy = row * TILE_SIZE + 8;
+            sw = 20;
+            sh = TILE_SIZE - 16;
+          } else {
+            sx = col * TILE_SIZE;
+            sy = row * TILE_SIZE + 8;
+            sw = 20;
+            sh = TILE_SIZE - 16;
+          }
           if (this.rectsOverlap(p.x + 2, p.y + 2, p.w - 4, p.h - 4, sx, sy, sw, sh)) {
             this.killPlayer('spike', events, col, row);
             return true;
@@ -2540,6 +2717,26 @@ export class Simulation {
           y: p.y + p.h * 0.5,
         });
         this.killPlayer('shadow', events);
+        return true;
+      }
+    }
+
+    // Active Curling Ice Blocks (forgiving 4px inset hitbox)
+    for (const b of this.curlingBlocks) {
+      if (!b.active || !b.lethal) continue;
+      if (
+        this.rectsOverlap(
+          p.x + 4,
+          p.y + 4,
+          Math.max(4, p.w - 8),
+          Math.max(4, p.h - 8),
+          b.x + 4,
+          b.y + 4,
+          Math.max(8, b.w - 8),
+          Math.max(8, b.h - 8),
+        )
+      ) {
+        this.killPlayer('curling_block', events);
         return true;
       }
     }

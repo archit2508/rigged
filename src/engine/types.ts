@@ -201,6 +201,7 @@ export type DeathCause =
   | 'shrink_ring'
   | 'size_crush'
   | 'shadow'
+  | 'curling_block'
   | 'pit'
   | 'void';
 
@@ -371,6 +372,22 @@ export type RoomEventAction =
     axisCol?: number;
     minEscapeDistPx?: number;
     label?: string;
+  }
+  | {
+    type: 'flash_freeze';
+    cells: ReadonlyArray<{ col: number; row: number }>;
+    originCol: number;
+    originRow: number;
+    label?: string;
+  }
+  | {
+    type: 'spawn_curling_block';
+    id?: string;
+    col: number;
+    row: number;
+    dir: -1 | 1;
+    speed?: number;
+    label?: string;
   };
 
 export interface RoomEvent {
@@ -431,6 +448,22 @@ export interface ShadowCloneDef {
   label?: string;
 }
 
+export interface IceTileDef {
+  col: number;
+  row: number;
+  disguised?: boolean; // Black Ice: looks 100% like normal brick until stepped on!
+}
+
+export interface CurlingBlockDef {
+  id: string;
+  col: number;
+  row: number;
+  dir: -1 | 1;
+  speed?: number; // Default 290
+  lethal?: boolean; // Default true
+  smugFace?: boolean; // Default true
+}
+
 export interface RoomData {
   id: string;
   name: string;
@@ -451,6 +484,8 @@ export interface RoomData {
   jumpTokens?: readonly JumpTokenDef[]; // Optional "+1 JUMP" & Tax Audit mimic coins
   checkpointJumpRefills?: Readonly<Record<string, number>>; // Optional "col,row" -> refillJumps on Checkpoint
   shadowClones?: readonly ShadowCloneDef[]; // Optional Delayed Stalker / Real-Time Mirror Twin clones
+  iceTiles?: readonly IceTileDef[]; // Optional Frictionless Ice / Disguised Black Ice tiles
+  curlingBlocks?: readonly CurlingBlockDef[]; // Optional sliding Curling Ice Blocks
   isFreeTeaser?: boolean; // Free playable preview level inside a Paid/Pro chapter
   teaserClearRate?: string; // Display clear rate for locked Pro curiosity (e.g. "2.4%")
   cardArtSvg?: string; // Optional OTA database SVG card art (rendered sandboxed via <img data:>)
@@ -571,4 +606,9 @@ export type SimEvent =
   | { type: 'door_in_debt'; x: number; y: number; remaining: number }
   | { type: 'shadow_spawn'; mode: 'stalker' | 'mirror'; x: number; y: number; label: string }
   | { type: 'shadow_baited'; x: number; y: number }
-  | { type: 'shadow_kill'; mode: 'stalker' | 'mirror'; x: number; y: number };
+  | { type: 'shadow_kill'; mode: 'stalker' | 'mirror'; x: number; y: number }
+  | { type: 'ice_reveal'; x: number; y: number }
+  | { type: 'ice_skid'; x: number; y: number; dir: 1 | -1 }
+  | { type: 'flash_freeze'; x: number; y: number; label: string }
+  | { type: 'curling_spawn'; x: number; y: number; label: string }
+  | { type: 'curling_shatter'; x: number; y: number };
