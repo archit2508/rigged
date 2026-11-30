@@ -499,6 +499,18 @@ export class SoundEngine {
     this.playTone('sawtooth', 420, 980, 0.08, 0.14, 0);
   }
 
+  playHudSnap(): void {
+    // Metallic bolt-pop + cartoon boing spring when a HUD pill detaches!
+    this.playTone('triangle', 340, 620, 0.06, 0.15, 0);
+    this.playTone('triangle', 620, 260, 0.08, 0.14, 0.06);
+  }
+
+  playHudBonk(): void {
+    // Heavy comedic bass thud + crisp UI-click echo when a HUD pill slams down!
+    this.playTone('sine', 150, 48, 0.18, 0.22, 0);
+    this.playTone('triangle', 740, 460, 0.04, 0.09, 0.02);
+  }
+
   playClick(): void {
     this.playTone('triangle', 640, 420, 0.032, 0.07);
   }

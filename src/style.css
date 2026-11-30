@@ -4598,3 +4598,70 @@ textarea {
   justify-content: center;
   opacity: 0.9;
 }
+
+/* Falling HUD Trap — detached top-bar slot leaves a dashed socket + dangling spring! */
+.hud-slot-detached {
+  position: relative;
+  background: rgba(14, 10, 8, 0.25) !important;
+  border: 2px dashed rgba(255, 255, 255, 0.28) !important;
+  color: transparent !important;
+  box-shadow: none !important;
+  pointer-events: none;
+}
+
+.hud-slot-detached * {
+  visibility: hidden;
+}
+
+.hud-slot-detached::after {
+  content: '〰';
+  position: absolute;
+  left: 50%;
+  bottom: -13px;
+  transform: translateX(-50%) rotate(90deg);
+  font-size: 0.72rem;
+  line-height: 1;
+  color: rgba(250, 204, 21, 0.85);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+.hud-detach-flyout {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  background: #241d19;
+  color: #fef3c7;
+  border: 2.4px solid #120e0c;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  transform-origin: center center;
+  animation: hudDetachDrop var(--fly-dur, 233ms) cubic-bezier(0.3, 0.05, 0.65, 1) forwards;
+}
+
+.hud-detach-flyout.is-pause {
+  border-radius: 10px;
+  padding: 4px 10px;
+}
+
+@keyframes hudDetachDrop {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    opacity: 1;
+  }
+  25% {
+    transform: translate3d(calc(var(--fly-dx, 0px) * 0.2), -6px, 0) scale(1.06) rotate(-6deg);
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(var(--fly-dx, 0px), var(--fly-dy, 72px), 0) scale(var(--fly-scale, 1.25)) rotate(4deg);
+    opacity: 1;
+  }
+}

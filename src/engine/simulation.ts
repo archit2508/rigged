@@ -9,6 +9,7 @@ import {
   Tile,
   type CheckpointSnapshot,
   type DeathCause,
+  type HudSlot,
   type PlayerSizeMode,
   type RoomData,
   type RoomEvent,
@@ -109,6 +110,14 @@ import {
   type DecoySpikeState,
 } from './traps/decoySpikeTrap.ts';
 
+import {
+  createHudBlockState,
+  getHudKillCallout,
+  snapshotHudBlocks,
+  stepHudBlocks,
+  type HudBlockState,
+} from './traps/hudDropTrap.ts';
+
 export type { CheckpointSnapshot } from './types.ts';
 export type { CloakTileState, ShrinkRingState } from './traps/shrinkRingTrap.ts';
 export type { TetherAnchorState, TetherScissorsState } from './traps/bungeeTetherTrap.ts';
@@ -123,6 +132,7 @@ export type { PlayerPoseSnapshot, ShadowCloneState } from './traps/shadowCloneTr
 export type { CurlingBlockState, IceTileState } from './traps/iceSlideTrap.ts';
 export type { WatcherDollState } from './traps/watcherDollTrap.ts';
 export type { DecoySpikeState } from './traps/decoySpikeTrap.ts';
+export type { HudBlockState } from './traps/hudDropTrap.ts';
 
 // Precision rage-platformer physics (Super Meat Boy / Level Devil feel):
 // - Peak jump height: 656^2 / (2 * 1950) = 110.3px = 2.30 tiles
@@ -561,6 +571,8 @@ export class Simulation {
   watcherDoll: WatcherDollState | null = null;
   decoySpikes: DecoySpikeState[] = [];
   smugRealSpikes: Array<{ col: number; row: number }> = [];
+  hudBlocks: HudBlockState[] = [];
+  detachedHudSlots = new Set<HudSlot>();
 
   private ghostMap = new Map<number, GhostFloorState>();
   private delayedSpikeMap = new Map<number, DelayedSpikeState>();
@@ -720,6 +732,8 @@ export class Simulation {
       getSpikeDir4(this.tiles, c, r, this.cols, this.rows),
     );
     this.smugRealSpikes = [];
+    this.hudBlocks = [];
+    this.detachedHudSlots.clear();
     this.ghostMap.clear();
     this.delayedSpikeMap.clear();
     this.ceilingSlamOriginMap.clear();
@@ -880,6 +894,7 @@ export class Simulation {
     }
     snapshotCloakTiles(this.cloakTiles);
     snapshotCurlingBlocks(this.curlingBlocks);
+    snapshotHudBlocks(this.hudBlocks);
     snapshotShrinkRings(this.shrinkRings);
     snapshotTetherAnchors(this.tetherAnchors);
     snapshotShadowClones(this.shadowClones);
@@ -1209,6 +1224,13 @@ export class Simulation {
       ph: p.h,
       events,
     });
+    stepHudBlocks({
+      blocks: this.hudBlocks,
+      cols: this.cols,
+      rows: this.rows,
+      isCellSolid: (c, r) => this.isCellSolid(c, r),
+      events,
+    });
     const dollZapped = stepWatcherDoll({
       doll: this.watcherDoll,
       hasMoved: this.hasMoved,
@@ -1365,6 +1387,19 @@ export class Simulation {
       }
     }
 
+    for (const hb of this.hudBlocks) {
+      if (hb.phase !== 'landed') continue;
+      if (this.rectsOverlap(p.x, p.y, p.w, p.h, hb.x, hb.y, hb.w, hb.h)) {
+        if (p.vx > 0) {
+          p.x = hb.x - p.w;
+          p.vx = 0;
+        } else if (p.vx < 0) {
+          p.x = hb.x + hb.w;
+          p.vx = 0;
+        }
+      }
+    }
+
     for (const ch of this.movingChunks) {
       for (const ct of ch.tiles) {
         if (!this.isChunkTileSolid(ct.tile)) continue;
@@ -1459,6 +1494,21 @@ export class Simulation {
           if (p.gravityDir === 1) p.onGround = true;
         } else if (p.vy < 0) {
           p.y = anvil.y + TILE_SIZE;
+          p.vy = 0;
+          if (p.gravityDir === -1) p.onGround = true;
+        }
+      }
+    }
+
+    for (const hb of this.hudBlocks) {
+      if (hb.phase !== 'landed') continue;
+      if (this.rectsOverlap(p.x, p.y, p.w, p.h, hb.x, hb.y, hb.w, hb.h)) {
+        if (p.vy >= 0) {
+          p.y = hb.y - p.h;
+          p.vy = 0;
+          if (p.gravityDir === 1) p.onGround = true;
+        } else if (p.vy < 0) {
+          p.y = hb.y + hb.h;
           p.vy = 0;
           if (p.gravityDir === -1) p.onGround = true;
         }
@@ -2561,6 +2611,25 @@ export class Simulation {
           events,
         );
       }
+    } else if (act.type === 'hud_drop') {
+      this.detachedHudSlots.add(act.slot);
+      const block = createHudBlockState({
+        id: `${ev.id}_${this.hudBlocks.length}`,
+        slot: act.slot,
+        dropCol: act.dropCol,
+        widthTiles: act.widthTiles,
+        heightPx: act.heightPx,
+        warningTicks: act.warningTicks,
+        stackable: act.stackable,
+      });
+      this.hudBlocks.push(block);
+      events.push({
+        type: 'hud_detach',
+        slot: act.slot,
+        x: block.x + block.w * 0.5,
+        y: 24,
+        label: act.label ?? 'INCOMING HUD!!',
+      });
     }
   }
 
@@ -2839,6 +2908,34 @@ export class Simulation {
         )
       ) {
         this.killPlayer('curling_block', events);
+        return true;
+      }
+    }
+
+    // Falling HUD Blocks (crushes player on impact!)
+    for (const hb of this.hudBlocks) {
+      if (hb.phase !== 'falling') continue;
+      if (
+        this.rectsOverlap(
+          p.x + 2,
+          p.y + 2,
+          p.w - 4,
+          p.h - 4,
+          hb.x + 4,
+          hb.y + 4,
+          Math.max(8, hb.w - 8),
+          Math.max(8, hb.h - 4),
+        )
+      ) {
+        hb.killedPlayer = true;
+        events.push({
+          type: 'hud_crush',
+          slot: hb.slot,
+          x: p.x + p.w * 0.5,
+          y: p.y + p.h * 0.5,
+          label: getHudKillCallout(hb.slot),
+        });
+        this.killPlayer('hud_drop', events);
         return true;
       }
     }

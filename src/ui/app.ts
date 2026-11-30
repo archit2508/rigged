@@ -29,7 +29,7 @@ import {
   type TileType,
 } from '../engine/types.ts';
 import { ContentStore } from '../levels/contentStore.ts';
-import { DECOY_SHOWCASE_ROOM } from '../levels/chapters.ts';
+import { HUD_SHOWCASE_ROOM } from '../levels/chapters.ts';
 import { getLocalDateIso } from '../levels/communityPool.ts';
 import { decodeReplayInputs } from '../levels/replayCodec.ts';
 import {
@@ -480,9 +480,9 @@ export class RiggedApp {
 
     this.updateInboxBadge();
     if (urlLevelId) {
-      if (urlLevelId.toLowerCase() === 'showcase-decoy') {
+      if (urlLevelId.toLowerCase() === 'showcase-hud') {
         getPlatformBridge().setStorage(ONBOARDED_KEY, '1');
-        this.playShowcaseDecoy();
+        this.playShowcaseHud();
       } else {
         const targetIdx = this.getBootcampRooms().findIndex(
           (r) => r.id.toLowerCase() === urlLevelId.toLowerCase(),
@@ -645,7 +645,7 @@ export class RiggedApp {
         </div>
         <div class="mobile-hud-right" id="mobile-hud-right">
           <button class="mobile-pill-btn" id="btn-mobile-restart" aria-label="Restart room" title="Restart">↻</button>
-          <button class="mobile-pill-btn" id="btn-mobile-pause" aria-label="Pause game" title="Pause">⏸</button>
+          <button class="mobile-pill-btn" id="btn-mobile-pause" data-hud-slot="pause" aria-label="Pause game" title="Pause">⏸</button>
         </div>
 
         <div class="device-frame" id="device-frame">
@@ -655,18 +655,18 @@ export class RiggedApp {
               <div class="brand-tag" title="RIGGED — Troll-Room Platformer">RIGGED</div>
               <div class="room-switcher">
                 <button class="icon-btn mini" id="btn-prev-room" aria-label="Previous level" title="Previous Level">◀</button>
-                <span class="hud-chip room-chip" id="hud-room">LEVEL 01</span>
+                <span class="hud-chip room-chip" id="hud-room" data-hud-slot="level">LEVEL 01</span>
                 <button class="icon-btn mini" id="btn-next-room" aria-label="Next level" title="Next Level">▶</button>
               </div>
-              <span class="hud-stat"><span class="stat-label">DEATHS</span> <strong id="hud-deaths">0</strong></span>
-              <span class="hud-stat timer-stat"><strong id="hud-timer">0.00s</strong></span>
+              <span class="hud-stat" data-hud-slot="deaths"><span class="stat-label">DEATHS</span> <strong id="hud-deaths">0</strong></span>
+              <span class="hud-stat timer-stat" data-hud-slot="timer"><strong id="hud-timer">0.00s</strong></span>
             </div>
             <div class="hud-right">
               <button class="hud-btn primary-accent hidden" id="btn-build" title="Return to Home Screen">HOME</button>
               <button class="icon-btn" id="btn-ghosts" aria-label="Toggle Death Ghosts" title="Toggle Death Ghosts">👻</button>
               <button class="icon-btn" id="btn-pad-toggle" aria-label="Toggle Touch Controls" title="Toggle Touch Controls">🎮</button>
               <button class="icon-btn" id="btn-sound" aria-label="Toggle Sound" title="Toggle Sound">🔊</button>
-              <button class="hud-btn pause-hud-btn" id="btn-pause" aria-label="Pause Game" title="Pause (Esc / P)">⏸</button>
+              <button class="hud-btn pause-hud-btn" id="btn-pause" data-hud-slot="pause" aria-label="Pause Game" title="Pause (Esc / P)">⏸</button>
             </div>
           </header>
 
@@ -2906,9 +2906,9 @@ export class RiggedApp {
     this.setUnlockAll(true);
   }
 
-  /** Playtest the 28x9 Liar Spikes (DECOY_SPIKE) showcase stage */
-  playShowcaseDecoy(): void {
-    this.startPlayRoom(DECOY_SHOWCASE_ROOM, true);
+  /** Playtest the 26x9 Falling HUD Trap (hud_drop / HUD_BLOCK) showcase stage */
+  playShowcaseHud(): void {
+    this.startPlayRoom(HUD_SHOWCASE_ROOM, true);
   }
 
   private isRoomProLocked(room: RoomData): boolean {
@@ -4838,6 +4838,60 @@ export class RiggedApp {
       this.els.timerVal.textContent = timerText;
       this.els.mobileTimerVal.textContent = timerText;
     }
+    // Sync Falling HUD detached DOM slots (restored cleanly on restart / Home / level switch!)
+    const detached = this.mode === 'play' || this.mode === 'verify' ? this.sim.detachedHudSlots : null;
+    this.root.querySelectorAll<HTMLElement>('[data-hud-slot]').forEach((el) => {
+      const slot = el.dataset.hudSlot as 'deaths' | 'timer' | 'pause' | 'level' | undefined;
+      el.classList.toggle('hud-slot-detached', Boolean(detached && slot && detached.has(slot)));
+    });
+  }
+
+  private spawnHudDetachFlyout(slot: 'deaths' | 'timer' | 'pause' | 'level'): void {
+    const candidates = Array.from(
+      this.root.querySelectorAll<HTMLElement>(`[data-hud-slot="${slot}"]`),
+    );
+    const sourceEl = candidates.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    if (!sourceEl) return;
+    const rect = sourceEl.getBoundingClientRect();
+    const canvasRect = this.canvas.getBoundingClientRect();
+    const block = [...this.sim.hudBlocks].reverse().find((b) => b.slot === slot);
+    const camX = this.renderer.getCameraX();
+
+    // Compute exact screen-space entry coordinates where the canvas HUD block begins falling!
+    const srcCx = rect.left + rect.width * 0.5;
+    const srcCy = rect.top + rect.height * 0.5;
+    const worldEntryX = block ? block.x + block.w * 0.5 - camX : WORLD_WIDTH * 0.5;
+    const targetCx = canvasRect.left + (worldEntryX / WORLD_WIDTH) * canvasRect.width;
+    const targetCy = canvasRect.top + (12 / WORLD_HEIGHT) * canvasRect.height;
+    const targetW = block ? ((block.w * 0.64) / WORLD_WIDTH) * canvasRect.width : rect.width * 1.2;
+    const endScale = Math.max(0.85, Math.min(2.2, targetW / Math.max(24, rect.width)));
+    const durationMs = Math.round(((block?.warningTicks ?? 14) / 60) * 1000);
+
+    const fly = document.createElement('div');
+    fly.className = `hud-detach-flyout${slot === 'pause' ? ' is-pause' : ''}`;
+    fly.textContent =
+      slot === 'deaths'
+        ? `DEATHS ${this.deathsInRoom}`
+        : slot === 'timer'
+          ? `${(this.levelTimerTicks / 60).toFixed(2)}s`
+          : slot === 'pause'
+            ? '⏸'
+            : this.activeRoom.name;
+    fly.style.left = `${rect.left}px`;
+    fly.style.top = `${rect.top}px`;
+    fly.style.width = `${rect.width}px`;
+    fly.style.height = `${rect.height}px`;
+    if (slot === 'timer') fly.style.color = '#facc15';
+    fly.style.setProperty('--fly-dx', `${Math.round(targetCx - srcCx)}px`);
+    fly.style.setProperty('--fly-dy', `${Math.round(targetCy - srcCy)}px`);
+    fly.style.setProperty('--fly-scale', endScale.toFixed(2));
+    fly.style.setProperty('--fly-dur', `${durationMs}ms`);
+    document.body.appendChild(fly);
+    // Remove at the exact tick the canvas block switches from 'warning' -> 'falling' (seamless 1-to-1 handoff!)
+    window.setTimeout(() => fly.remove(), durationMs + 16);
   }
 
   private syncXrayVisibility(): void {
@@ -5809,6 +5863,19 @@ export class RiggedApp {
           soundEngine.playDecoyRearm();
           bridge.haptic('light');
           break;
+        case 'hud_detach':
+          soundEngine.playHudSnap();
+          bridge.haptic('light');
+          this.spawnHudDetachFlyout(ev.slot);
+          break;
+        case 'hud_land':
+          soundEngine.playHudBonk();
+          bridge.haptic('medium');
+          break;
+        case 'hud_crush':
+          soundEngine.playHudBonk();
+          bridge.haptic('heavy');
+          break;
       }
     }
   }
@@ -5964,6 +6031,11 @@ export class RiggedApp {
           isTouch: this.isTouchDockActive(),
         }
         : null,
+      hudLiveStats: {
+        deaths: this.deathsInRoom,
+        timerTicks: this.levelTimerTicks,
+        levelName: this.activeRoom.name,
+      },
       frameTime: now,
     });
   }

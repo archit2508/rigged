@@ -12,7 +12,7 @@ import {
   type RoomData,
 } from '../src/engine/types.ts';
 import { parseAsciiRoom } from '../src/levels/bootcamp.ts';
-import { CHAPTER_4_ROOMS, DECOY_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
+import { CHAPTER_4_ROOMS, HUD_SHOWCASE_ROOM } from '../src/levels/chapters.ts';
 import { buildShrinkRingBeats } from '../src/engine/traps/shrinkRingTrap.ts';
 import {
   buildTetherVariant,
@@ -1845,6 +1845,42 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
   });
 
   it('Liar Spikes (DECOY_SPIKE) squish flat harmlessly on approach, trigger smug "I\'M REAL!!" on real spikes, support Devil-Pack rearmTicks, and clear 28x9 Showcase', () => {
+    const DECOY_SHOWCASE_ROOM: RoomData = {
+      id: 'test-decoy-showcase',
+      name: 'LIAR SPIKES TEST',
+      subtitle: 'Test',
+      cols: 28,
+      rows: 9,
+      tiles: parseAsciiRoom([
+        '############################',
+        '#..........................#',
+        '#..........................#',
+        '#..........................#',
+        '#......GD..................#',
+        '#..........................#',
+        '#S...........C.....^......E#',
+        '############################',
+        '############################',
+      ]),
+      decoySpikes: [
+        { col: 4, row: 6, dir: 'up' },
+        { col: 5, row: 6, dir: 'up' },
+        { col: 6, row: 6, dir: 'up' },
+        { col: 7, row: 6, dir: 'up' },
+        { col: 8, row: 6, dir: 'up' },
+        { col: 9, row: 6, dir: 'up' },
+        { col: 10, row: 6, dir: 'up' },
+        { col: 11, row: 6, dir: 'up' },
+        { col: 16, row: 6, dir: 'up' },
+        { col: 17, row: 6, dir: 'up' },
+        { col: 18, row: 6, dir: 'up' },
+        { col: 20, row: 6, dir: 'up' },
+        { col: 21, row: 6, dir: 'up' },
+        { col: 24, row: 5, dir: 'left' },
+        { col: 24, row: 6, dir: 'left' },
+      ],
+    };
+
     // 1. Walking blindly into Beat 1 squishes all 8 decoys (cols 4-11) harmlessly, reaches Checkpoint C (13,6),
     //    then sprinting blindly into Beat 2 hits the lone REAL spike at col 19 and emits `real_spike_smug` ("I'M REAL!!")!
     const simBlind = new Simulation(DECOY_SHOWCASE_ROOM);
@@ -1925,5 +1961,86 @@ describe('Phase A — Evil Director Room Events (Widening Pit, Moon Boots, Wall 
     assert.ok(sawRearm, 'Decoy with rearmTicks > 0 must emit decoy_rearm after player leaves');
     assert.equal(simRearm.status, 'dead', 'Rearmed decoy spike must kill player on contact');
     assert.equal(simRearm.player.deathCause, 'spike');
+  });
+
+  it('Falling HUD Trap (hud_drop / HUD_BLOCK) detaches top-bar slots, crushes sprinters, stacks solid HUD staircase, triggers PAUSE ambush, and clears 26x9 Showcase', () => {
+    // 1. Beat 1: Casual sprinter walking into col 6 gets crushed by the falling DEATHS pill ("CRUSHED BY YOUR STATS!!")
+    const simCrush = new Simulation(HUD_SHOWCASE_ROOM);
+    let sawDetach = false;
+    let sawCeilingSmash = false;
+    let sawCrushLabel = '';
+    for (let t = 0; t < 160 && simCrush.status === 'playing'; t++) {
+      const px = simCrush.player.x / TILE_SIZE;
+      // Walk right to col 6.8 (underneath dropCol: 6..9) and wait for DEATHS pill to bonk!
+      const mask = px < 6.8 ? INPUT_RIGHT : 0;
+      for (const ev of simCrush.step(mask)) {
+        if (ev.type === 'hud_detach' && ev.slot === 'deaths') sawDetach = true;
+        if (ev.type === 'hud_ceiling_smash') sawCeilingSmash = true;
+        if (ev.type === 'hud_crush') sawCrushLabel = ev.label;
+      }
+    }
+    assert.ok(sawDetach, 'Entering col 5-6 must detach DEATHS HUD slot');
+    assert.ok(simCrush.detachedHudSlots.has('deaths'), 'detachedHudSlots must record deaths');
+    assert.ok(sawCeilingSmash, 'Falling HUD pill must emit hud_ceiling_smash');
+    assert.equal(sawCrushLabel, 'CRUSHED BY YOUR STATS!!');
+    assert.equal(simCrush.status, 'dead');
+    assert.equal(simCrush.player.deathCause, 'hud_drop');
+    assert.equal(simCrush.hudBlocks[0].killedPlayer, true);
+
+    // 2. Beat 2: LEVEL (col 17) + TIMER (col 18.5, 38 ticks later) stack into a 2-step solid staircase ->
+    //    climb stacked HUD pills, trigger PAUSE ambush at col 20, dodge it, and reach high GOAL (24,3)!
+    const simBeat2 = new Simulation(HUD_SHOWCASE_ROOM, {
+      checkpointSpawn: { col: 12, row: 5 },
+    });
+    let sawLevelLand = false;
+    let sawTimerLand = false;
+    let sawPauseDetach = false;
+    for (let t = 0; t < 420 && simBeat2.status === 'playing'; t++) {
+      const px = simBeat2.player.x / TILE_SIZE;
+      const py = simBeat2.player.y / TILE_SIZE;
+      let mask = 0;
+      if (!sawTimerLand) {
+        // Trigger Beat 2 at col 16, then step back to col 15.2 so LEVEL & TIMER land & stack cleanly ahead!
+        if (!simBeat2.detachedHudSlots.has('level')) {
+          mask = INPUT_RIGHT;
+        } else if (px > 15.4) {
+          mask = INPUT_LEFT;
+        }
+      } else {
+        // Both LEVEL & TIMER are stacked! Climb LEVEL (col 17) -> TIMER (col 18.5) -> trigger PAUSE -> hop to cliff (col 22, row 3)!
+        mask = INPUT_RIGHT;
+        const pauseBlock = simBeat2.hudBlocks.find((b) => b.slot === 'pause');
+        // Pause briefly on TIMER (col 19.6) while PAUSE falls ahead at col 21, then hop onto cliff!
+        if (pauseBlock && pauseBlock.phase !== 'landed' && px >= 19.6) {
+          mask = 0;
+        } else if (
+          (px >= 15.8 && px <= 17.3 && py >= 5.5) ||
+          (px >= 17.5 && px <= 18.8 && py >= 4.8) ||
+          (px >= 19.4 && px <= 22.0 && py >= 3.6)
+        ) {
+          mask |= INPUT_JUMP;
+        }
+      }
+      for (const ev of simBeat2.step(mask)) {
+        if (ev.type === 'hud_land' && ev.slot === 'level') sawLevelLand = true;
+        if (ev.type === 'hud_land' && ev.slot === 'timer') sawTimerLand = true;
+        if (ev.type === 'hud_detach' && ev.slot === 'pause') sawPauseDetach = true;
+      }
+    }
+    assert.ok(sawLevelLand, 'LEVEL HUD pill must land cleanly on Beat 2 floor');
+    assert.ok(sawTimerLand, 'TIMER HUD pill must land stacked on top of LEVEL');
+    const levelBlock = simBeat2.hudBlocks.find((b) => b.slot === 'level')!;
+    const timerBlock = simBeat2.hudBlocks.find((b) => b.slot === 'timer')!;
+    assert.equal(
+      timerBlock.y + timerBlock.h,
+      levelBlock.y,
+      'TIMER must stack flush on top of LEVEL to form a 2-step HUD staircase',
+    );
+    assert.ok(sawPauseDetach, 'Climbing to col 20 must trigger PAUSE ambush');
+    assert.equal(
+      simBeat2.status,
+      'won',
+      `Beat 2 must cleanly climb stacked HUD staircase past PAUSE ambush to high GOAL (24,3) (got ${simBeat2.status} at px=${(simBeat2.player.x / TILE_SIZE).toFixed(1)}, py=${(simBeat2.player.y / TILE_SIZE).toFixed(1)})`,
+    );
   });
 });

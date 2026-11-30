@@ -28,6 +28,7 @@ import {
   type FakeExitState,
   type GhostFloorState,
   type GravityFlipState,
+  type HudBlockState,
   type HyperBumperState,
   type IceTileState,
   type JumpTokenState,
@@ -271,6 +272,7 @@ export interface RenderOptions {
   failReelBanner?: string;
   demoBanner?: string;
   onboardingCue?: OnboardingCueOptions | null;
+  hudLiveStats?: { deaths: number; timerTicks: number; levelName: string };
   paused?: boolean;
   frameTime: number;
 }
@@ -314,6 +316,10 @@ export class GameRenderer {
 
   getBiome(): BiomePalette {
     return this.palette;
+  }
+
+  getCameraX(): number {
+    return this.cameraX;
   }
 
   private rand(): number {
@@ -418,6 +424,7 @@ export class GameRenderer {
     deferDeathBurst = false,
   ): void {
     const hasSmugRealSpike = events.some((e) => e.type === 'real_spike_smug');
+    const hasHudCrush = events.some((e) => e.type === 'hud_crush');
     for (const ev of events) {
       switch (ev.type) {
         case 'jump':
@@ -430,7 +437,11 @@ export class GameRenderer {
           if (!deferDeathBurst) {
             this.spawnDeathGibs(ev.x, ev.y, burstColor, ev.cause);
           }
-          if (!silentPops && !(ev.cause === 'spike' && hasSmugRealSpike)) {
+          if (
+            !silentPops &&
+            !(ev.cause === 'spike' && hasSmugRealSpike) &&
+            !(ev.cause === 'hud_drop' && hasHudCrush)
+          ) {
             const label =
               ev.cause === 'anvil'
                 ? 'BONK!'
@@ -788,6 +799,30 @@ export class GameRenderer {
         case 'real_spike_smug':
           if (!silentPops) {
             this.addPop(ev.x, ev.y - 28, "I'M REAL!!", '#dc2626');
+          }
+          break;
+        case 'hud_detach':
+          this.addShake(0.25);
+          this.spawnBurst(ev.x, TILE_SIZE, 10, '#facc15', 140, 20, 260);
+          if (!silentPops && ev.label) {
+            this.addPop(ev.x, TILE_SIZE + 26, ev.label, '#f59e0b');
+          }
+          break;
+        case 'hud_ceiling_smash':
+          this.addShake(0.45);
+          this.spawnBurst(ev.x, ev.y, 16, this.palette.wallTop, 210, 26, 440);
+          break;
+        case 'hud_land':
+          this.addShake(0.72);
+          this.spawnBurst(ev.x, ev.y - 2, 18, '#e7e5e4', 220, 24, 200);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 54, 'BONK!!', '#1e1916');
+          }
+          break;
+        case 'hud_crush':
+          this.addShake(0.85);
+          if (!silentPops) {
+            this.addPop(ev.x, ev.y - 34, ev.label, '#dc2626');
           }
           break;
       }
@@ -1279,6 +1314,9 @@ export class GameRenderer {
     }
     for (const cb of activeSim.curlingBlocks) {
       this.drawCurlingBlock(ctx, cb, opts.frameTime, renderAlpha);
+    }
+    for (const hb of activeSim.hudBlocks) {
+      this.drawHudBlock(ctx, hb, opts.hudLiveStats, opts.frameTime, renderAlpha);
     }
     for (const ds of activeSim.decoySpikes) {
       if (ds.col < minVisCol || ds.col > maxVisCol) continue;
@@ -3522,6 +3560,216 @@ export class GameRenderer {
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  private drawHudBlock(
+    ctx: CanvasRenderingContext2D,
+    hb: HudBlockState,
+    liveStats: { deaths: number; timerTicks: number; levelName: string } | undefined,
+    time: number,
+    renderAlpha = 1,
+  ): void {
+    const cx = hb.x + hb.w * 0.5;
+    const deaths = liveStats?.deaths ?? 0;
+    const secs = ((liveStats?.timerTicks ?? 0) / 60).toFixed(2);
+    const levelName = liveStats?.levelName ?? 'LEVEL 06';
+
+    const drawPillBody = (
+      x: number,
+      y: number,
+      w: number,
+      h: number,
+      scaleX: number,
+      scaleY: number,
+      tiltRad: number,
+      showEyes: boolean,
+    ) => {
+      const midX = x + w * 0.5;
+      const anchorY = y + h;
+      ctx.save();
+      ctx.translate(midX, anchorY);
+      ctx.rotate(tiltRad);
+      ctx.scale(scaleX, scaleY);
+      ctx.translate(-midX, -anchorY);
+
+      const radius = hb.slot === 'pause' ? 10 : 22;
+
+      // Exact twin of RIGGED's dark UI pill (#241d19 + #120e0c border + top highlight)
+      ctx.fillStyle = '#241d19';
+      ctx.strokeStyle = '#120e0c';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, radius);
+      ctx.fill();
+      ctx.stroke();
+
+      // Subtle glossy top highlight bevel
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.11)';
+      ctx.beginPath();
+      ctx.roundRect(x + 5, y + 3, w - 10, 6, 4);
+      ctx.fill();
+
+      if (hb.slot === 'pause') {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(midX - 7, y + h * 0.46, 5, 14);
+        ctx.fillRect(midX + 2, y + h * 0.46, 5, 14);
+        if (showEyes) {
+          const eyeY = y + 13;
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#120e0c';
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.arc(midX - 6, eyeY, 3.4, 0, Math.PI * 2);
+          ctx.arc(midX + 6, eyeY, 3.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#120e0c';
+          ctx.beginPath();
+          ctx.arc(midX - 6, eyeY + 0.8, 1.5, 0, Math.PI * 2);
+          ctx.arc(midX + 6, eyeY + 0.8, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#fef3c7';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(midX - 10, eyeY - 4);
+          ctx.lineTo(midX - 3, eyeY - 2.5);
+          ctx.moveTo(midX + 10, eyeY - 4);
+          ctx.lineTo(midX + 3, eyeY - 2.5);
+          ctx.stroke();
+        }
+      } else {
+        const label =
+          hb.slot === 'deaths'
+            ? `DEATHS ${deaths}`
+            : hb.slot === 'timer'
+              ? `${secs}s`
+              : levelName;
+        // Auto-fit font cleanly so words are NEVER chopped awkwardly mid-word!
+        let fontSize = 13.5;
+        ctx.font = `800 ${fontSize}px "JetBrains Mono", monospace`;
+        while (fontSize > 9 && ctx.measureText(label).width > w - 18) {
+          fontSize -= 1;
+          ctx.font = `800 ${fontSize}px "JetBrains Mono", monospace`;
+        }
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle =
+          hb.slot === 'deaths' ? '#f8fafc' : hb.slot === 'timer' ? '#facc15' : '#fef3c7';
+        ctx.fillText(label, midX, y + h * 0.52);
+
+        if (showEyes) {
+          const eyeY = y - 2;
+          ctx.fillStyle = '#ffffff';
+          ctx.strokeStyle = '#120e0c';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(midX - 8, eyeY, 4.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          if (hb.killedPlayer) {
+            ctx.strokeStyle = '#120e0c';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(midX + 4, eyeY);
+            ctx.lineTo(midX + 12, eyeY - 2);
+            ctx.stroke();
+          } else {
+            ctx.beginPath();
+            ctx.arc(midX + 8, eyeY, 4.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#120e0c';
+            ctx.beginPath();
+            ctx.arc(midX + 8, eyeY + 1, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = '#120e0c';
+          ctx.beginPath();
+          ctx.arc(midX - 8, eyeY + 1, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Bright red comic starburst "+1" badge on corner if DEATHS pill crushed the player!
+      if (hb.killedPlayer && hb.slot === 'deaths') {
+        const bx = x + w - 4;
+        const by = y + 2;
+        ctx.fillStyle = '#ef4444';
+        ctx.strokeStyle = '#120e0c';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let i = 0; i < 12; i++) {
+          const ang = (i * Math.PI) / 6;
+          const rad = i % 2 === 0 ? 15 : 10;
+          const px = bx + Math.cos(ang) * rad;
+          const py = by + Math.sin(ang) * rad;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.font = '900 10px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('+1', bx, by + 0.5);
+      }
+
+      ctx.restore();
+    };
+
+    // Warning phase: the real DOM top-bar pill is visibly flying in from the HUD bar right to (cx, 22);
+    // draw only the subtle ceiling crack sparks here so there is NEVER a duplicate pill!
+    if (hb.phase === 'warning') {
+      ctx.save();
+      const shake = Math.sin(time * 0.08) * 2;
+      ctx.strokeStyle = '#facc15';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(cx - hb.w * 0.28 + shake, TILE_SIZE - 2);
+      ctx.lineTo(cx - hb.w * 0.1 + shake, TILE_SIZE - 12);
+      ctx.lineTo(cx + hb.w * 0.12 + shake, TILE_SIZE - 5);
+      ctx.lineTo(cx + hb.w * 0.26 + shake, TILE_SIZE - 14);
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    const ry = hb.prevY + (hb.y - hb.prevY) * renderAlpha;
+
+    // Grow smoothly bigger while falling (0.64x at ceiling -> 1.0x full solid block on impact!)
+    let scaleX = 1;
+    let scaleY = 1;
+    let tiltRad = 0;
+    if (hb.phase === 'falling') {
+      const fallFrac = Math.max(0, Math.min(1, (ry + hb.h) / (TILE_SIZE * 5.2)));
+      // Smooth ease-out growth + slight cartoon stretch & dramatic wobble while plummeting
+      const grow = 0.64 + (1 - (1 - fallFrac) * (1 - fallFrac)) * 0.36;
+      scaleX = grow * (1 - 0.05 * (1 - fallFrac));
+      scaleY = grow * (1 + 0.07 * (1 - fallFrac));
+      tiltRad = Math.sin(time * 0.03) * 0.07 * (1 - fallFrac * 0.6);
+
+      // Vertical falling speed lines behind the plummeting HUD pill
+      ctx.save();
+      ctx.strokeStyle = 'rgba(30, 25, 22, 0.25)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      for (let i = 0; i < 4; i++) {
+        const lx = hb.x + 12 + (i * (hb.w - 24)) / 3;
+        ctx.beginPath();
+        ctx.moveTo(lx, ry - 4);
+        ctx.lineTo(lx, ry - 26 - (i % 2) * 12);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else if (hb.squashTicks > 0) {
+      const squash = Math.sin((hb.squashTicks / 10) * Math.PI) * 0.15;
+      scaleX = 1 + squash;
+      scaleY = 1 - squash;
+    }
+
+    drawPillBody(hb.x, ry, hb.w, hb.h, scaleX, scaleY, tiltRad, true);
   }
 
   private drawDecoySpike(

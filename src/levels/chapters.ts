@@ -75,49 +75,80 @@ function makeLevel(
 }
 
 /**
- * Dedicated 28x9 playtest showcase stage for Liar Spikes (DECOY_SPIKE).
- * Beat 1: Start (1,6) -> wall-to-wall DECOY_SPIKEs across cols 4-11 ("JUST KIDDING!! SAFE ✓")
- *         with a tempting GHOST_FLOOR + DELAYED_SPIKE island above at (7-8, 4) -> Checkpoint C (13,6).
- * Beat 2: 6-tile spike bed across cols 16-21 where cols 16,17,18,20,21 are DECOY_SPIKEs and col 19 is a REAL SPIKE
- *         (yells "I'M REAL!!" with smug eyes if you sprint blindly!), followed by a 2-tile vertical curtain of
- *         wall-mounted DECOY_SPIKEs at (24,5-6) right before GOAL (26,6)!
- * Accessible via `?level=showcase-decoy` or `window.__RIGGED_APP__.playShowcaseDecoy()`.
+ * Dedicated 26x9 playtest showcase stage for Falling HUD Trap (hud_drop / HUD_BLOCK).
+ * Beat 1: Start (1,6) -> entering cols 5-6 detaches the DEATHS pill ("INCOMING HUD!!") right onto a casual sprinter;
+ *         dodge it and hop onto the fallen DEATHS pill to reach Checkpoint C (12,5).
+ * Beat 2: Wide flat chamber (14-21) facing an unreachable 3-tile cliff (22-25, GOAL at (24,3)) -> entering col 16
+ *         drops LEVEL at col 17 ("USE THE UI!!") and stacks TIMER on top at col 18.5 (38 ticks later!) to form
+ *         a 2-step solid HUD staircase! Climbing to col 20 triggers PAUSE ambush ("WAIT-NOT PAUSE!!") at col 21!
+ * Accessible via `?level=showcase-hud` or `window.__RIGGED_APP__.playShowcaseHud()`.
  */
-export const DECOY_SHOWCASE_ROOM: RoomData = makeLevel(
-  'showcase-decoy',
-  'LIAR SPIKES SHOWCASE',
-  'Not what it seems.',
+export const HUD_SHOWCASE_ROOM: RoomData = makeLevel(
+  'showcase-hud',
+  'LEVEL 06',
+  'Mind the UI.',
   [
-    '############################',
-    '#..........................#',
-    '#..........................#',
-    '#..........................#',
-    '#......GD..................#',
-    '#..........................#',
-    '#S...........C.....^......E#',
-    '############################',
-    '############################',
+    '##########################',
+    '#........................#',
+    '#........................#',
+    '#.......................E#',
+    '#.....................####',
+    '#...........C.........####',
+    '#S..........##........####',
+    '##########################',
+    '##########################',
   ],
   {
-    decoySpikes: [
-      // Beat 1: Wall-to-wall floor decoy spikes across cols 4-11
-      { col: 4, row: 6, dir: 'up' },
-      { col: 5, row: 6, dir: 'up' },
-      { col: 6, row: 6, dir: 'up' },
-      { col: 7, row: 6, dir: 'up' },
-      { col: 8, row: 6, dir: 'up' },
-      { col: 9, row: 6, dir: 'up' },
-      { col: 10, row: 6, dir: 'up' },
-      { col: 11, row: 6, dir: 'up' },
-      // Beat 2: Decoy spikes surrounding ONE real static spike at col 19!
-      { col: 16, row: 6, dir: 'up' },
-      { col: 17, row: 6, dir: 'up' },
-      { col: 18, row: 6, dir: 'up' },
-      { col: 20, row: 6, dir: 'up' },
-      { col: 21, row: 6, dir: 'up' },
-      // Parting 2-tile vertical curtain of wall-mounted decoy spikes right before GOAL!
-      { col: 24, row: 5, dir: 'left' },
-      { col: 24, row: 6, dir: 'left' },
+    events: [
+      {
+        id: 'hud-beat1-deaths',
+        trigger: { type: 'enter_zone', minCol: 5, maxCol: 6 },
+        action: {
+          type: 'hud_drop',
+          slot: 'deaths',
+          dropCol: 6,
+          widthTiles: 3,
+          warningTicks: 36,
+          label: 'INCOMING HUD!!',
+        },
+      },
+      {
+        id: 'hud-beat2-level',
+        trigger: { type: 'enter_zone', minCol: 16, maxCol: 17 },
+        action: {
+          type: 'hud_drop',
+          slot: 'level',
+          dropCol: 17,
+          widthTiles: 3,
+          warningTicks: 14,
+          label: 'USE THE UI!!',
+        },
+      },
+      {
+        id: 'hud-beat2-timer',
+        trigger: { type: 'after_event', eventId: 'hud-beat2-level', delayTicks: 38 },
+        action: {
+          type: 'hud_drop',
+          slot: 'timer',
+          dropCol: 18.5,
+          widthTiles: 2.5,
+          warningTicks: 14,
+          stackable: true,
+          label: 'STACK IT!!',
+        },
+      },
+      {
+        id: 'hud-beat2-pause',
+        trigger: { type: 'enter_zone', minCol: 20, maxCol: 21, minRow: 1, maxRow: 5 },
+        action: {
+          type: 'hud_drop',
+          slot: 'pause',
+          dropCol: 21,
+          widthTiles: 1,
+          warningTicks: 16,
+          label: 'WAIT-NOT PAUSE!!',
+        },
+      },
     ],
   },
 );

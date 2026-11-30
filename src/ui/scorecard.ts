@@ -38,6 +38,7 @@ const CAUSE_LABELS: Record<DeathCause, string> = {
   shadow: 'Shadow Clone',
   curling_block: 'Curling Block',
   watcher_doll: 'Peek-a-Boo Doll',
+  hud_drop: 'Falling HUD',
   pit: 'Ghost Pit',
   void: 'Sky Void',
 };

@@ -203,6 +203,7 @@ export type DeathCause =
   | 'shadow'
   | 'curling_block'
   | 'watcher_doll'
+  | 'hud_drop'
   | 'pit'
   | 'void';
 
@@ -395,7 +396,19 @@ export type RoomEventAction =
     warningTicks?: number;
     openTicks?: number;
     label?: string;
+  }
+  | {
+    type: 'hud_drop';
+    slot: HudSlot;
+    dropCol: number;
+    widthTiles?: number;
+    heightPx?: number;
+    warningTicks?: number;
+    stackable?: boolean;
+    label?: string;
   };
+
+export type HudSlot = 'deaths' | 'timer' | 'pause' | 'level';
 
 export interface RoomEvent {
   id: string;
@@ -647,4 +660,8 @@ export type SimEvent =
   | { type: 'doll_zap'; toX: number; toY: number; oneEye: boolean }
   | { type: 'decoy_squish'; col: number; row: number; x: number; y: number; isFirstInRoom: boolean }
   | { type: 'decoy_rearm'; col: number; row: number; x: number; y: number }
-  | { type: 'real_spike_smug'; col: number; row: number; x: number; y: number };
+  | { type: 'real_spike_smug'; col: number; row: number; x: number; y: number }
+  | { type: 'hud_detach'; slot: HudSlot; x: number; y: number; label: string }
+  | { type: 'hud_ceiling_smash'; x: number; y: number }
+  | { type: 'hud_land'; slot: HudSlot; x: number; y: number }
+  | { type: 'hud_crush'; slot: HudSlot; x: number; y: number; label: string };
